@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from .ltx import SpawnDocument
+from .validation import ObjectSchema
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class GameAdapter(Protocol):
     adapter_id: str
     display_name: str
     capabilities: FormatCapabilities
+    object_schema: ObjectSchema
 
 
 @runtime_checkable

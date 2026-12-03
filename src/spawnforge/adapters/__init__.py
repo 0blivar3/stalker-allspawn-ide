@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from spawnforge.core.interfaces import FormatCapabilities
+from spawnforge.core.validation import ObjectSchema
 
 
 @dataclass(frozen=True)
@@ -10,6 +11,7 @@ class AdapterDescriptor:
     adapter_id: str
     display_name: str
     capabilities: FormatCapabilities = FormatCapabilities(can_import_text=True)
+    object_schema: ObjectSchema = ObjectSchema()
 
 
 BUILTIN_ADAPTERS = (

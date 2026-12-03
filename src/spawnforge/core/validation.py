@@ -1,0 +1,106 @@
+"""Schema-driven structural and field validation for imported spawn objects."""
+
+from dataclasses import dataclass
+import math
+from typing import Literal
+
+from .model import SpawnObject, objects_from_document
+from .ltx import SpawnDocument
+
+ValueKind = Literal["text", "integer", "number", "vector3"]
+
+
+@dataclass(frozen=True)
+class FieldRule:
+    key: str
+    required: bool = False
+    non_empty: bool = False
+    kind: ValueKind = "text"
+
+
+@dataclass(frozen=True)
+class ObjectSchema:
+    """Rules supplied by a game adapter/profile, never guessed by the core."""
+
+    fields: tuple[FieldRule, ...] = ()
+    identity_field: str | None = None
+
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    severity: Literal["error", "warning"]
+    code: str
+    message: str
+    section: str
+    line: int
+
+
+def _matches_kind(value: str, kind: ValueKind) -> bool:
+    if kind == "text":
+        return True
+    if kind == "integer":
+        try:
+            int(value, 10)
+            return True
+        except ValueError:
+            return False
+    if kind == "number":
+        try:
+            return math.isfinite(float(value))
+        except ValueError:
+            return False
+    if kind == "vector3":
+        parts = [part.strip() for part in value.split(",")]
+        if len(parts) != 3:
+            return False
+        try:
+            return all(math.isfinite(float(part)) for part in parts)
+        except ValueError:
+            return False
+    return False
+
+
+def validate_document(document: SpawnDocument, schema: ObjectSchema | None = None) -> tuple[ValidationIssue, ...]:
+    """Check generic structure and only the field rules explicitly supplied."""
+    rules = schema or ObjectSchema()
+    issues: list[ValidationIssue] = []
+    identities: dict[str, SpawnObject] = {}
+
+    for obj in objects_from_document(document):
+        if not obj.section_name:
+            issues.append(ValidationIssue("error", "empty-section", "Section name is empty.", obj.section_name, obj.source_line))
+
+        by_key: dict[str, list] = {}
+        for prop in obj.properties:
+            by_key.setdefault(prop.key, []).append(prop)
+        for key, props in by_key.items():
+            if len(props) > 1:
+                issues.append(ValidationIssue(
+                    "warning", "duplicate-key", f"Field '{key}' appears {len(props)} times; its meaning may be ambiguous.", obj.section_name, props[1].line,
+                ))
+
+        for rule in rules.fields:
+            values = by_key.get(rule.key, [])
+            if not values:
+                if rule.required:
+                    issues.append(ValidationIssue("error", "missing-field", f"Required field '{rule.key}' is missing.", obj.section_name, obj.source_line))
+                continue
+            value = values[0].value
+            if rule.non_empty and not value.strip():
+                issues.append(ValidationIssue("error", "empty-field", f"Field '{rule.key}' must not be empty.", obj.section_name, values[0].line))
+            elif not _matches_kind(value, rule.kind):
+                issues.append(ValidationIssue("error", "invalid-field-value", f"Field '{rule.key}' is not a valid {rule.kind} value.", obj.section_name, values[0].line))
+
+        if rules.identity_field:
+            values = by_key.get(rules.identity_field, [])
+            if values:
+                identity = values[0].value
+                if identity in identities:
+                    first = identities[identity]
+                    issues.append(ValidationIssue(
+                        "error", "duplicate-identity", f"Identity '{identity}' is also used by section '{first.section_name}'.", obj.section_name, values[0].line,
+                    ))
+                else:
+                    identities[identity] = obj
+
+    return tuple(issues)
