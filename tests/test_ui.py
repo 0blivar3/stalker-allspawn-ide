@@ -254,3 +254,24 @@ def test_ltx_highlighting_and_go_to_line_are_available(tmp_path, monkeypatch):
     assert window._editor.textCursor().blockNumber() == 2
     window.close()
     app.processEvents()
+
+
+def test_id_summary_uses_closed_workspace_files_and_unsaved_edits(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    opened = workspace / "all.ltx"
+    unopened = workspace / "alife_test.ltx"
+    opened.write_text("[object]\nid = 120\n", encoding="utf-8")
+    unopened.write_text("[object]\nid = 260\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(opened)
+    assert window._id_summary.text() == "Max ID: 260 · next: 261"
+
+    window._editor.setPlainText("[object]\nid = 300\n")
+    assert window._id_summary.text() == "Max ID: 300 · next: 301"
+    window._tab_states[window._editor].dirty = False
+    window.close()
+    app.processEvents()

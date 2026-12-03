@@ -56,6 +56,19 @@ def parse_ltx(text: str) -> SpawnDocument:
     return SpawnDocument(text, tuple(LtxSection(name, line, tuple(entries)) for name, line, entries in sections))
 
 
+def max_numeric_id(document: SpawnDocument) -> int | None:
+    """Return the greatest simple decimal ``id = N`` value in a document."""
+    values: list[int] = []
+    for section in document.sections:
+        for entry in section.entries:
+            if entry.key.casefold() != "id":
+                continue
+            match = re.fullmatch(r"\s*(\d+)\s*(?:;.*)?", entry.value)
+            if match:
+                values.append(int(match.group(1)))
+    return max(values, default=None)
+
+
 def serialize_ltx(document: SpawnDocument) -> str:
     """Return the untouched source representation, including unknown syntax."""
     return document.source_text

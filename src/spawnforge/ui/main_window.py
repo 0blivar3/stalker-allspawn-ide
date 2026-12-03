@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from spawnforge.adapters import BUILTIN_ADAPTERS
 from spawnforge.backends.universal_acdc import BackendError, CompiledSpawn, SpawnWorkspace, UniversalACDCBackend
-from spawnforge.core.ltx import parse_ltx
+from spawnforge.core.ltx import max_numeric_id, parse_ltx
 from spawnforge.core.profiles import built_in_profiles
 from spawnforge.core.validation import ObjectSchema, validate_document
 
@@ -119,6 +119,8 @@ class MainWindow(QMainWindow):
         self._loading = False
         self._tab_states: dict[QPlainTextEdit, _DocumentState] = {}
         self._highlighters: dict[QPlainTextEdit, _LtxHighlighter] = {}
+        self._workspace_id_index_root: Path | None = None
+        self._workspace_id_cache: dict[Path, int | None] = {}
         self._backend_settings = QSettings("SpawnForge", "SpawnForge")
         self._backend_worker: _BackendWorker | None = None
 
@@ -186,6 +188,13 @@ class MainWindow(QMainWindow):
         self._refresh_profile_selector()
         self._profile_selector.currentIndexChanged.connect(self._refresh_diagnostics)
         toolbar.addWidget(self._profile_selector)
+        self._id_summary = QLabel("Max ID: —")
+        self._id_summary.setToolTip(
+            "Greatest decimal id = N found in the current LTX document or workspace. "
+            "The suggested next ID is max + 1; duplicates are not checked."
+        )
+        toolbar.addSeparator()
+        toolbar.addWidget(self._id_summary)
         self.addToolBar(toolbar)
 
         file_menu = self.menuBar().addMenu("File")
@@ -299,6 +308,7 @@ class MainWindow(QMainWindow):
         self._document = parse_ltx(text)
         self._refresh_document_tree()
         self._refresh_diagnostics()
+        self._refresh_id_summary()
         self._update_window_title()
 
     def _on_tab_changed(self, index: int) -> None:
@@ -308,6 +318,7 @@ class MainWindow(QMainWindow):
             self._dirty = False
             self._tree.clear()
             self._diagnostics.clear()
+            self._refresh_id_summary()
             self._update_window_title()
             return
         editor = self._editor
@@ -323,6 +334,7 @@ class MainWindow(QMainWindow):
         self._document = parse_ltx(editor.toPlainText())
         self._refresh_document_tree()
         self._refresh_diagnostics()
+        self._refresh_id_summary()
         self._select_workspace_file()
         self._update_window_title()
 
@@ -459,6 +471,7 @@ class MainWindow(QMainWindow):
         self._document = parse_ltx(current_text)
         self._refresh_document_tree()
         self._refresh_diagnostics()
+        self._refresh_id_summary()
         self._update_window_title()
 
     def _refresh_document_tree(self) -> None:
@@ -543,9 +556,13 @@ class MainWindow(QMainWindow):
             state.has_utf8_bom = self._has_utf8_bom
             state.newline = self._newline
             self._tabs.setTabText(self._tabs.currentIndex(), path.name)
+        if self._workspace_dir is not None and path.is_relative_to(self._workspace_dir.resolve()):
+            self._workspace_id_cache[path] = max_numeric_id(parse_ltx(text))
         if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
             self._workspace_dir = None
             self._source_spawn = None
+            self._workspace_id_index_root = None
+            self._workspace_id_cache.clear()
             self._refresh_workspace_browser()
         self._original_text = text
         self._dirty = False
@@ -558,6 +575,7 @@ class MainWindow(QMainWindow):
         self._workspace_tree.clear()
         if self._workspace_dir is None or not self._workspace_dir.is_dir():
             self._workspace_dock.hide()
+            self._refresh_id_summary()
             return
         paths = sorted(
             (path for path in self._workspace_dir.rglob("*") if path.is_file() and path.suffix.lower() == ".ltx"),
@@ -572,6 +590,48 @@ class MainWindow(QMainWindow):
                 self._workspace_tree.setCurrentItem(item)
         self._workspace_dock.setWindowTitle(f"ACDC Workspace — {len(paths)} LTX files")
         self._workspace_dock.show()
+        self._refresh_id_summary()
+
+    def _refresh_id_summary(self) -> None:
+        root = self._workspace_dir.resolve() if self._workspace_dir is not None and self._workspace_dir.is_dir() else None
+        if root != self._workspace_id_index_root:
+            self._workspace_id_index_root = root
+            self._workspace_id_cache.clear()
+            if root is not None:
+                for path in root.rglob("*"):
+                    if not path.is_file() or path.suffix.lower() != ".ltx":
+                        continue
+                    resolved = path.resolve()
+                    try:
+                        text = self._decode_file(resolved.read_bytes())[0]
+                    except (OSError, UnicodeError):
+                        continue
+                    self._workspace_id_cache[resolved] = max_numeric_id(parse_ltx(text))
+
+        values: list[int] = []
+        if root is None:
+            if self._editor is not None:
+                value = max_numeric_id(parse_ltx(self._editor.toPlainText()))
+                if value is not None:
+                    values.append(value)
+        else:
+            open_editors = {
+                state.path.resolve(): editor
+                for editor, state in self._tab_states.items()
+                if state.path.resolve().is_relative_to(root)
+            }
+            values.extend(
+                value
+                for path, value in self._workspace_id_cache.items()
+                if path not in open_editors and value is not None
+            )
+            values.extend(
+                value
+                for editor in open_editors.values()
+                if (value := max_numeric_id(parse_ltx(editor.toPlainText()))) is not None
+            )
+        maximum = max(values, default=None)
+        self._id_summary.setText("Max ID: —" if maximum is None else f"Max ID: {maximum} · next: {maximum + 1}")
 
     def _select_workspace_file(self) -> None:
         if self._path is None:

@@ -11,7 +11,7 @@ SpawnForge is an early, profile-driven desktop workbench for inspecting S.T.A.L.
 - JSON profile import/export from the desktop UI, including inherited validation rules.
 - A neutral section-backed object model that keeps ordered and duplicate properties, plus a schema-driven validator for required fields, value types, and identities.
 - Optional Universal ACDC integration for unpacking `all.spawn`/`level.spawn` into a text workspace and compiling that workspace back to a spawn file. ACDC itself is not bundled.
-- A workspace browser that lists every LTX file emitted by ACDC; opening a different file keeps the workspace root available for compilation.
+- A workspace browser that lists every LTX file emitted by ACDC; opening a different file keeps the workspace root available for compilation. The editor shows the greatest numeric `id` found across the workspace and suggests the next number (`max + 1`), including unsaved edits in open tabs.
 - Multiple open LTX tabs with per-file unsaved markers, and case-insensitive line search across open documents.
 
 ## Run
