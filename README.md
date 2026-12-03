@@ -29,6 +29,8 @@ Alternatively: `python -m spawnforge.app`.
 
 To run the tests: `pytest`.
 
+Пошаговое руководство на русском: [docs/USAGE_RU.md](docs/USAGE_RU.md).
+
 ## Windows preview build
 
 The GitHub Actions **Windows preview build** workflow creates a downloadable `SpawnForge-windows-x64` artifact after changes are pushed to `main`. Download and extract the artifact, then run `SpawnForge.exe`. Universal ACDC is not bundled; configure your separate ACDC install from the app's Backend menu. This is an unpacked preview build, not an installer.
