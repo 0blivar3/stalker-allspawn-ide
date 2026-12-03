@@ -275,3 +275,137 @@ def test_id_summary_uses_closed_workspace_files_and_unsaved_edits(tmp_path):
     window._tab_states[window._editor].dirty = False
     window.close()
     app.processEvents()
+
+
+def test_objects_table_filters_and_opens_selected_section(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    entry = workspace / "all.ltx"
+    nested = workspace / "alife_test.ltx"
+    entry.write_text("[spawn]\nid = 20\nname = stalker\n", encoding="utf-8")
+    nested.write_text("[object]\nid = 80\nname = bandit\nposition = 1, 2, 3\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(entry)
+    assert window._objects_table.rowCount() == 2
+    window._object_filter.setText("bandit")
+    assert window._objects_table.rowCount() == 1
+    window._open_object_row(0, 0)
+    assert window._path == nested.resolve()
+    assert window._editor.textCursor().blockNumber() == 0
+    window._tab_states[window._editor].dirty = False
+    window.close()
+    app.processEvents()
+
+
+def test_add_section_template_uses_workspace_next_id(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    current = workspace / "all.ltx"
+    other = workspace / "other.ltx"
+    current.write_text("[object]\nid = 10\n", encoding="utf-8")
+    other.write_text("[object]\nid = 450\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(current)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("object", True))
+    captured = []
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *args, **_kwargs: (captured.append(args[3]) or args[3], True))
+
+    window.add_section_template()
+
+    assert "id = 451" in captured[0]
+    assert "[object]\nid = 451" in window._editor.toPlainText()
+    window._tab_states[window._editor].dirty = False
+    window.close()
+    app.processEvents()
+
+
+def test_workspace_change_review_lists_changed_sections(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    entry = workspace / "all.ltx"
+    entry.write_text("[object]\nid = 10\nname = old\n", encoding="utf-8")
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(entry)
+    window._editor.setPlainText("[object]\nid = 10\nname = new\n[object]\nid = 11\n")
+
+    dialogs = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: dialogs.append(box))
+    window.review_workspace_changes()
+
+    assert "1 added" in dialogs[0].text()
+    assert "1 changed" in dialogs[0].text()
+    assert "id 10" in dialogs[0].detailedText()
+    window._tab_states[window._editor].dirty = False
+    window.close()
+    app.processEvents()
+
+
+def test_bookmarks_and_navigation_history_move_between_files(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    first = tmp_path / "first.ltx"
+    second = tmp_path / "second.ltx"
+    first.write_text("[one]\nline = 1\n", encoding="utf-8")
+    second.write_text("[two]\nline = 2\n", encoding="utf-8")
+    window = MainWindow()
+    window.load_file(first)
+    window._editor.setTextCursor(window._editor.textCursor())
+    window.toggle_bookmark()
+    window._navigate_to(second, 2)
+    window.navigate_back()
+    assert window._path == first.resolve()
+    assert window._editor.textCursor().blockNumber() == 0
+    window.next_bookmark()
+    assert window._path == first.resolve()
+    window.close()
+    app.processEvents()
+
+
+def test_project_paths_are_scoped_to_workspace(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    first = tmp_path / "one"
+    second = tmp_path / "two"
+    first.mkdir()
+    second.mkdir()
+    window = MainWindow()
+    window._project_profile_root = first
+    first_key = window._project_setting_key("game_graph")
+    window._project_profile_root = second
+    second_key = window._project_setting_key("game_graph")
+    assert first_key != second_key
+
+
+def test_profile_reference_warning_can_jump_to_source_file(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    entry = workspace / "all.ltx"
+    target = workspace / "alife_test.ltx"
+    entry.write_text("[target]\nid = 10\n", encoding="utf-8")
+    target.write_text("[object]\nid = 20\ntarget_id = 999\n", encoding="utf-8")
+    profile = tmp_path / "profile.json"
+    profile.write_text(
+        '{"profiles":[{"profile_id":"refs","display_name":"References",'
+        '"adapter_id":"custom-xray","schema":{"identity_field":"id",'
+        '"reference_fields":["target_id"]}}]}',
+        encoding="utf-8",
+    )
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(entry)
+    window.load_profile_file(profile)
+    rows = [window._diagnostics.topLevelItem(i) for i in range(window._diagnostics.topLevelItemCount())]
+    issue = next(item for item in rows if "missing 'id' value '999'" in item.text(2))
+    window._select_diagnostic_section(issue, 0)
+    assert window._path == target.resolve()
+    assert window._editor.textCursor().blockNumber() == 2
+    window.close()
+    app.processEvents()

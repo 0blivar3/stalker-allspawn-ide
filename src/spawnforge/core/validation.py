@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import math
-from typing import Literal
+from typing import Iterable, Literal
 
 from .model import SpawnObject, objects_from_document
 from .ltx import SpawnDocument
@@ -24,6 +24,7 @@ class ObjectSchema:
 
     fields: tuple[FieldRule, ...] = ()
     identity_field: str | None = None
+    reference_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class ValidationIssue:
     message: str
     section: str
     line: int
+    file_path: str | None = None
 
 
 def _matches_kind(value: str, kind: ValueKind) -> bool:
@@ -103,4 +105,42 @@ def validate_document(document: SpawnDocument, schema: ObjectSchema | None = Non
                 else:
                     identities[identity] = obj
 
+    return tuple(issues)
+
+
+def validate_workspace_references(
+    documents: Iterable[tuple[str, SpawnDocument]], schema: ObjectSchema,
+) -> tuple[ValidationIssue, ...]:
+    """Validate only explicitly configured scalar references to an identity field."""
+    if not schema.identity_field or not schema.reference_fields:
+        return ()
+    materialized = tuple(documents)
+
+    def scalar_value(value: str) -> str:
+        return value.partition(";")[0].strip()
+
+    identities = {
+        scalar_value(prop.value)
+        for _path, document in materialized
+        for obj in objects_from_document(document)
+        for prop in obj.properties
+        if prop.key.casefold() == schema.identity_field.casefold() and scalar_value(prop.value)
+    }
+    issues: list[ValidationIssue] = []
+    configured = {field.casefold() for field in schema.reference_fields}
+    for path, document in materialized:
+        for obj in objects_from_document(document):
+            for prop in obj.properties:
+                if prop.key.casefold() not in configured or not scalar_value(prop.value):
+                    continue
+                target = scalar_value(prop.value)
+                if target not in identities:
+                    issues.append(ValidationIssue(
+                        "warning",
+                        "missing-reference",
+                        f"[{path}] field '{prop.key}' points to missing '{schema.identity_field}' value '{target}'.",
+                        obj.section_name,
+                        prop.line,
+                        path,
+                    ))
     return tuple(issues)

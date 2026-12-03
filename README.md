@@ -12,6 +12,9 @@ SpawnForge is an early, profile-driven desktop workbench for inspecting S.T.A.L.
 - A neutral section-backed object model that keeps ordered and duplicate properties, plus a schema-driven validator for required fields, value types, and identities.
 - Optional Universal ACDC integration for unpacking `all.spawn`/`level.spawn` into a text workspace and compiling that workspace back to a spawn file. ACDC itself is not bundled.
 - A workspace browser that lists every LTX file emitted by ACDC; opening a different file keeps the workspace root available for compilation. The editor shows the greatest numeric `id` found across the workspace and suggests the next number (`max + 1`), including unsaved edits in open tabs.
+- An Objects and sections table with filters for ID/name/section/position and double-click navigation; a generic section template can be inserted and edited before saving.
+- Workspace change review compares section records with the snapshot taken when the workspace was opened. A ZIP backup of the workspace, original spawn, and any previous output is created before compilation.
+- Project paths and bookmarks are saved per workspace. Navigation has back/forward history. Optional link checks run only for reference fields explicitly listed in a profile schema, against the configured identity field.
 - Multiple open LTX tabs with per-file unsaved markers, and case-insensitive line search across open documents.
 
 ## Run
@@ -50,7 +53,7 @@ The text reader is intentionally conservative: it indexes only sections and simp
 
 ## User profiles
 
-Use **Profiles → Load profile JSON…** to add profiles, or **Profiles → Save profiles as JSON…** to export the current registry. A profile may extend a built-in profile or another profile in the same file. Child field rules replace inherited rules with the same key; other parent rules and settings are inherited. Invalid files are rejected as a whole, with a message identifying the invalid value or missing parent.
+Use **Profiles → Load profile JSON…** to add profiles, or **Profiles → Save profiles as JSON…** to export the current registry. A profile may extend a built-in profile or another profile in the same file. Child field rules replace inherited rules with the same key; other parent rules and settings are inherited. A profile can set `schema.identity_field` and list scalar `schema.reference_fields` to check links across the workspace. SpawnForge does not infer which game fields contain references. Invalid files are rejected as a whole, with a message identifying the invalid value or missing parent.
 
 Open a text/LTX document from **File → Open** or press `Ctrl+O`. Edits update the section outline and diagnostics as you type. LTX highlighting is visual aid only; the editor retains unrecognized lines as text and does not interpret game-specific meaning. Use `Ctrl+S` to save, `Ctrl+Shift+S` to save all changed tabs, and `Ctrl+Alt+S` for Save As. The original UTF-8 BOM or CP1251 encoding and detected dominant line ending are kept when saving. `Ctrl+G` jumps to a line.
 

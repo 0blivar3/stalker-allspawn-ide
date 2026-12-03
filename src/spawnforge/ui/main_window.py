@@ -3,15 +3,21 @@
 import codecs
 from collections import Counter
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 import re
 
 from PySide6.QtCore import QObject, QRunnable, QSettings, QSignalBlocker, QThreadPool, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
+    QFormLayout,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -22,6 +28,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSplitter,
     QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
@@ -34,8 +42,9 @@ from PySide6.QtWidgets import (
 from spawnforge.adapters import BUILTIN_ADAPTERS
 from spawnforge.backends.universal_acdc import BackendError, CompiledSpawn, SpawnWorkspace, UniversalACDCBackend
 from spawnforge.core.ltx import max_numeric_id, parse_ltx
+from spawnforge.core.project_tools import SectionRow, backup_workspace, compare_workspaces, section_rows
 from spawnforge.core.profiles import built_in_profiles
-from spawnforge.core.validation import ObjectSchema, validate_document
+from spawnforge.core.validation import ObjectSchema, validate_document, validate_workspace_references
 
 
 class _BackendSignals(QObject):
@@ -121,6 +130,13 @@ class MainWindow(QMainWindow):
         self._highlighters: dict[QPlainTextEdit, _LtxHighlighter] = {}
         self._workspace_id_index_root: Path | None = None
         self._workspace_id_cache: dict[Path, int | None] = {}
+        self._workspace_section_cache: dict[Path, tuple[SectionRow, ...]] = {}
+        self._workspace_baseline: dict[Path, str] = {}
+        self._workspace_disk_cache: dict[Path, str] = {}
+        self._project_profile_root: Path | None = None
+        self._navigation_back: list[tuple[Path, int]] = []
+        self._navigation_forward: list[tuple[Path, int]] = []
+        self._bookmarks: list[tuple[Path, int]] = []
         self._backend_settings = QSettings("SpawnForge", "SpawnForge")
         self._backend_worker: _BackendWorker | None = None
 
@@ -134,6 +150,32 @@ class MainWindow(QMainWindow):
         self._workspace_dock.setWidget(self._workspace_tree)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._workspace_dock)
         self._workspace_dock.hide()
+        self._objects_dock = QDockWidget("Objects and sections", self)
+        self._objects_dock.setObjectName("objectsDock")
+        objects_panel = QWidget()
+        objects_layout = QVBoxLayout(objects_panel)
+        self._object_filter = QLineEdit()
+        self._object_filter.setPlaceholderText("Filter by ID, name, section or position")
+        self._object_filter.textChanged.connect(self._refresh_object_table)
+        objects_layout.addWidget(self._object_filter)
+        self._objects_table = QTableWidget(0, 5)
+        self._objects_table.setHorizontalHeaderLabels(["ID", "Section", "Name", "Position", "File"])
+        self._objects_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._objects_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._objects_table.setAlternatingRowColors(True)
+        self._objects_table.horizontalHeader().setStretchLastSection(True)
+        self._objects_table.cellDoubleClicked.connect(self._open_object_row)
+        objects_layout.addWidget(self._objects_table)
+        self._objects_dock.setWidget(objects_panel)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._objects_dock)
+        self._objects_dock.hide()
+        self._bookmarks_dock = QDockWidget("Bookmarks", self)
+        self._bookmarks_dock.setObjectName("bookmarksDock")
+        self._bookmarks_list = QListWidget()
+        self._bookmarks_list.itemActivated.connect(self._open_bookmark_item)
+        self._bookmarks_dock.setWidget(self._bookmarks_list)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._bookmarks_dock)
+        self._bookmarks_dock.hide()
         self._tabs = QTabWidget()
         self._tabs.setTabsClosable(True)
         self._tabs.tabCloseRequested.connect(self._close_tab)
@@ -224,6 +266,35 @@ class MainWindow(QMainWindow):
         goto_action.setShortcut("Ctrl+G")
         goto_action.triggered.connect(self.go_to_line)
         edit_menu.addAction(goto_action)
+
+        object_action = QAction("Add section/object…", self)
+        object_action.triggered.connect(self.add_section_template)
+        edit_menu.addAction(object_action)
+
+        navigate_menu = self.menuBar().addMenu("Navigate")
+        back_action = QAction("Back", self)
+        back_action.setShortcut("Alt+Left")
+        back_action.triggered.connect(self.navigate_back)
+        navigate_menu.addAction(back_action)
+        forward_action = QAction("Forward", self)
+        forward_action.setShortcut("Alt+Right")
+        forward_action.triggered.connect(self.navigate_forward)
+        navigate_menu.addAction(forward_action)
+        navigate_menu.addSeparator()
+        bookmark_action = QAction("Toggle bookmark at line", self)
+        bookmark_action.setShortcut("Ctrl+F2")
+        bookmark_action.triggered.connect(self.toggle_bookmark)
+        navigate_menu.addAction(bookmark_action)
+        next_bookmark = QAction("Next bookmark", self)
+        next_bookmark.setShortcut("F2")
+        next_bookmark.triggered.connect(self.next_bookmark)
+        navigate_menu.addAction(next_bookmark)
+        navigate_menu.addAction("Show bookmarks", self._bookmarks_dock.show)
+
+        project_menu = self.menuBar().addMenu("Project")
+        project_menu.addAction("Configure project paths…", self.configure_project_paths)
+        project_menu.addAction("Review workspace changes…", self.review_workspace_changes)
+        project_menu.addAction("Show objects and sections", self._objects_dock.show)
 
         profile_menu = self.menuBar().addMenu("Profiles")
         load_profile_action = QAction("Load profile JSON…", self)
@@ -438,16 +509,7 @@ class MainWindow(QMainWindow):
 
     def _open_search_result(self, item: QListWidgetItem) -> None:
         filename, line_number = item.data(Qt.ItemDataRole.UserRole)
-        self.load_file(Path(filename), preserve_workspace=True)
-        editor = self._editor
-        if editor is None:
-            return
-        cursor = editor.textCursor()
-        cursor.movePosition(cursor.MoveOperation.Start)
-        for _ in range(line_number - 1):
-            cursor.movePosition(cursor.MoveOperation.Down)
-        editor.setTextCursor(cursor)
-        editor.setFocus()
+        self._navigate_to(Path(filename), line_number)
 
     def _on_text_changed(self) -> None:
         if self._loading:
@@ -520,6 +582,10 @@ class MainWindow(QMainWindow):
         )
         if not accepted:
             return
+        current = self._current_location()
+        if current is not None and current != (self._path.resolve(), line):
+            self._navigation_back.append(current)
+            self._navigation_forward.clear()
         block = editor.document().findBlockByNumber(line - 1)
         cursor = editor.textCursor()
         cursor.setPosition(block.position())
@@ -558,6 +624,8 @@ class MainWindow(QMainWindow):
             self._tabs.setTabText(self._tabs.currentIndex(), path.name)
         if self._workspace_dir is not None and path.is_relative_to(self._workspace_dir.resolve()):
             self._workspace_id_cache[path] = max_numeric_id(parse_ltx(text))
+            self._workspace_disk_cache[path] = text
+            self._workspace_section_cache[path] = section_rows(path, parse_ltx(text))
         if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
             self._workspace_dir = None
             self._source_spawn = None
@@ -590,13 +658,20 @@ class MainWindow(QMainWindow):
                 self._workspace_tree.setCurrentItem(item)
         self._workspace_dock.setWindowTitle(f"ACDC Workspace — {len(paths)} LTX files")
         self._workspace_dock.show()
+        self._objects_dock.show()
         self._refresh_id_summary()
 
     def _refresh_id_summary(self) -> None:
         root = self._workspace_dir.resolve() if self._workspace_dir is not None and self._workspace_dir.is_dir() else None
         if root != self._workspace_id_index_root:
             self._workspace_id_index_root = root
+            if root is not None:
+                self._project_profile_root = root
+                self._load_project_bookmarks()
             self._workspace_id_cache.clear()
+            self._workspace_section_cache.clear()
+            self._workspace_baseline.clear()
+            self._workspace_disk_cache.clear()
             if root is not None:
                 for path in root.rglob("*"):
                     if not path.is_file() or path.suffix.lower() != ".ltx":
@@ -606,7 +681,11 @@ class MainWindow(QMainWindow):
                         text = self._decode_file(resolved.read_bytes())[0]
                     except (OSError, UnicodeError):
                         continue
-                    self._workspace_id_cache[resolved] = max_numeric_id(parse_ltx(text))
+                    document = parse_ltx(text)
+                    self._workspace_id_cache[resolved] = max_numeric_id(document)
+                    self._workspace_section_cache[resolved] = section_rows(resolved, document)
+                    self._workspace_baseline[resolved] = text
+                    self._workspace_disk_cache[resolved] = text
 
         values: list[int] = []
         if root is None:
@@ -632,6 +711,284 @@ class MainWindow(QMainWindow):
             )
         maximum = max(values, default=None)
         self._id_summary.setText("Max ID: —" if maximum is None else f"Max ID: {maximum} · next: {maximum + 1}")
+        self._refresh_object_table()
+
+    def _refresh_object_table(self, *_args: object) -> None:
+        root = self._workspace_dir.resolve() if self._workspace_dir is not None and self._workspace_dir.is_dir() else None
+        rows: list[SectionRow] = []
+        if root is None:
+            if self._path is not None and self._document is not None:
+                rows.extend(section_rows(self._path, self._document))
+        else:
+            open_editors = {
+                state.path.resolve(): editor
+                for editor, state in self._tab_states.items()
+                if state.path.resolve().is_relative_to(root)
+            }
+            rows.extend(
+                row
+                for path, cached in self._workspace_section_cache.items()
+                if path not in open_editors
+                for row in cached
+            )
+            for path, editor in open_editors.items():
+                rows.extend(section_rows(path, parse_ltx(editor.toPlainText())))
+
+        query = self._object_filter.text().strip().casefold()
+        if query:
+            rows = [
+                row for row in rows
+                if query in " ".join((row.object_id, row.section, row.name, row.position, str(row.path))).casefold()
+            ]
+        self._objects_table.setSortingEnabled(False)
+        self._objects_table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            values = (row.object_id, row.section, row.name, row.position, self._workspace_label(row.path))
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, (str(row.path), row.line))
+                self._objects_table.setItem(row_index, column, item)
+        self._objects_table.setSortingEnabled(True)
+        self._objects_dock.setWindowTitle(f"Objects and sections — {len(rows)}")
+
+    def _open_object_row(self, row: int, _column: int) -> None:
+        item = self._objects_table.item(row, 0)
+        if item is None:
+            return
+        location = item.data(Qt.ItemDataRole.UserRole)
+        if location:
+            self._navigate_to(Path(location[0]), location[1])
+
+    def _current_location(self) -> tuple[Path, int] | None:
+        editor = self._editor
+        if self._path is None or editor is None:
+            return None
+        return self._path.resolve(), editor.textCursor().blockNumber() + 1
+
+    def _navigate_to(self, path: Path, line: int, *, record_history: bool = True) -> None:
+        path = path.resolve()
+        current = self._current_location()
+        target = (path, max(1, line))
+        if record_history and current is not None and current != target:
+            self._navigation_back.append(current)
+            self._navigation_forward.clear()
+        try:
+            self.load_file(path, preserve_workspace=True)
+        except (OSError, UnicodeError) as error:
+            self.statusBar().showMessage(f"Could not open navigation target: {error}")
+            return
+        editor = self._editor
+        if editor is None:
+            return
+        block = editor.document().findBlockByNumber(min(target[1] - 1, editor.blockCount() - 1))
+        cursor = editor.textCursor()
+        cursor.setPosition(block.position())
+        editor.setTextCursor(cursor)
+        editor.centerCursor()
+        editor.setFocus()
+
+    def navigate_back(self) -> None:
+        if not self._navigation_back:
+            return
+        current = self._current_location()
+        if current is not None:
+            self._navigation_forward.append(current)
+        path, line = self._navigation_back.pop()
+        self._navigate_to(path, line, record_history=False)
+
+    def navigate_forward(self) -> None:
+        if not self._navigation_forward:
+            return
+        current = self._current_location()
+        if current is not None:
+            self._navigation_back.append(current)
+        path, line = self._navigation_forward.pop()
+        self._navigate_to(path, line, record_history=False)
+
+    def toggle_bookmark(self) -> None:
+        location = self._current_location()
+        if location is None:
+            return
+        if location in self._bookmarks:
+            self._bookmarks.remove(location)
+        else:
+            self._bookmarks.append(location)
+        self._backend_settings.setValue(
+            self._project_setting_key("bookmarks"),
+            json.dumps([[str(path), line] for path, line in self._bookmarks]),
+        )
+        self._refresh_bookmarks()
+
+    def _load_project_bookmarks(self) -> None:
+        raw = self._backend_settings.value(self._project_setting_key("bookmarks"), "[]")
+        try:
+            values = json.loads(str(raw))
+            self._bookmarks = [(Path(path).resolve(), int(line)) for path, line in values]
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self._bookmarks = []
+        self._refresh_bookmarks()
+
+    def _refresh_bookmarks(self) -> None:
+        self._bookmarks_list.clear()
+        for path, line in self._bookmarks:
+            item = QListWidgetItem(f"{self._workspace_label(path)}:{line}")
+            item.setData(Qt.ItemDataRole.UserRole, (str(path), line))
+            self._bookmarks_list.addItem(item)
+
+    def _open_bookmark_item(self, item: QListWidgetItem) -> None:
+        location = item.data(Qt.ItemDataRole.UserRole)
+        if location:
+            self._navigate_to(Path(location[0]), location[1])
+
+    def next_bookmark(self) -> None:
+        if not self._bookmarks:
+            return
+        current = self._current_location()
+        try:
+            index = self._bookmarks.index(current) if current is not None else -1
+        except ValueError:
+            index = -1
+        path, line = self._bookmarks[(index + 1) % len(self._bookmarks)]
+        self._navigate_to(path, line)
+
+    def add_section_template(self) -> None:
+        editor = self._editor
+        if editor is None or self._path is None:
+            QMessageBox.information(self, "Add section", "Open an LTX file first.")
+            return
+        section, accepted = QInputDialog.getText(self, "Add LTX section", "Section name:", text="object")
+        if not accepted or not section.strip() or any(char in section for char in "[]\r\n"):
+            return
+        maximum_match = re.search(r"Max ID: (\d+)", self._id_summary.text())
+        next_id = int(maximum_match.group(1)) + 1 if maximum_match else 1
+        fields, accepted = QInputDialog.getMultiLineText(
+            self,
+            "New section template",
+            "Edit these generic fields to match your game/mod. Remove fields you do not need:",
+            f"id = {next_id}\nname = \nposition = 0, 0, 0",
+        )
+        if not accepted:
+            return
+        if any(not line.strip() or "=" not in line for line in fields.splitlines()):
+            QMessageBox.warning(self, "Invalid fields", "Enter one key = value assignment per line.")
+            return
+        addition = f"[{section.strip()}]\n{fields.strip()}\n"
+        current = editor.toPlainText()
+        separator = "\n" if not current or current.endswith("\n") else "\n\n"
+        editor.moveCursor(editor.textCursor().MoveOperation.End)
+        editor.insertPlainText(f"{separator}{addition}")
+        editor.setFocus()
+
+    def _workspace_texts(self, root: Path, *, read_disk: bool = True) -> dict[Path, str]:
+        root = root.resolve()
+        texts: dict[Path, str] = {}
+        if not read_disk and root == self._workspace_id_index_root:
+            texts.update(self._workspace_disk_cache)
+        else:
+            for path in root.rglob("*"):
+                if path.is_file() and path.suffix.casefold() == ".ltx":
+                    resolved = path.resolve()
+                    try:
+                        texts[resolved] = self._decode_file(resolved.read_bytes())[0]
+                    except (OSError, UnicodeError):
+                        continue
+        for editor, state in self._tab_states.items():
+            resolved = state.path.resolve()
+            if resolved.is_relative_to(root.resolve()):
+                texts[resolved] = editor.toPlainText()
+        return texts
+
+    def review_workspace_changes(self) -> None:
+        root = self._workspace_dir
+        if root is None or not root.is_dir():
+            QMessageBox.information(self, "Workspace changes", "Open or unpack a workspace first.")
+            return
+        changes = compare_workspaces(self._workspace_baseline, self._workspace_texts(root))
+        if not changes:
+            QMessageBox.information(self, "Workspace changes", "No section changes since this workspace was opened.")
+            return
+        counts = {kind: sum(change.kind == kind for change in changes) for kind in ("added", "removed", "changed")}
+        details = "\n".join(
+            f"{change.kind}: {self._workspace_label(change.path)} — {change.identity}"
+            for change in changes[:200]
+        )
+        if len(changes) > 200:
+            details += f"\n… and {len(changes) - 200} more section changes"
+        box = QMessageBox(QMessageBox.Icon.Information, "Workspace changes", "", QMessageBox.StandardButton.Ok, self)
+        box.setText(
+            f"Sections since workspace opened: {counts['added']} added, "
+            f"{counts['removed']} removed, {counts['changed']} changed."
+        )
+        box.setDetailedText(details)
+        box.exec()
+
+    def _project_scope(self) -> Path:
+        return (self._project_profile_root or self._workspace_dir or (self._path.parent if self._path else Path.home())).resolve()
+
+    def _project_setting_key(self, name: str) -> str:
+        digest = hashlib.sha256(str(self._project_scope()).casefold().encode("utf-8")).hexdigest()[:20]
+        return f"projects/{digest}/{name}"
+
+    def _remember_project_path(self, name: str, path: Path | None) -> None:
+        self._backend_settings.setValue(self._project_setting_key(name), str(path) if path else "")
+
+    def configure_project_paths(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Project paths")
+        form = QFormLayout(dialog)
+        fields: dict[str, QLineEdit] = {}
+        for key, label, is_file in (
+            ("workspace", "ACDC workspace", False),
+            ("source_spawn", "Original spawn", True),
+            ("game_install", "Game install folder", False),
+            ("acdc", "Universal ACDC", True),
+            ("game_graph", "game.graph folder", False),
+            ("mod_configs", "Mod config/configs folder", False),
+        ):
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            edit = QLineEdit(str(self._backend_settings.value(self._project_setting_key(key), "")))
+            browse = QPushButton("Browse…")
+            def select_path(_checked=False, *, target=edit, file_path=is_file, field=key):
+                if field == "acdc":
+                    selected, _ = QFileDialog.getOpenFileName(dialog, "Select Universal ACDC", target.text(), "Universal ACDC (*.exe *.pl);;All files (*)")
+                elif file_path:
+                    selected, _ = QFileDialog.getOpenFileName(dialog, f"Select {field}", target.text(), "Spawn files (*.spawn);;All files (*)")
+                else:
+                    selected = QFileDialog.getExistingDirectory(dialog, f"Select {field}", target.text())
+                if selected:
+                    target.setText(selected)
+            browse.clicked.connect(select_path)
+            row_layout.addWidget(edit)
+            row_layout.addWidget(browse)
+            form.addRow(label, row)
+            fields[key] = edit
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        workspace = fields["workspace"].text().strip()
+        if workspace:
+            self._project_profile_root = Path(workspace).expanduser().resolve()
+        for key, edit in fields.items():
+            self._backend_settings.setValue(self._project_setting_key(key), edit.text().strip())
+        acdc = fields["acdc"].text().strip()
+        if acdc:
+            self._backend_settings.setValue("universal_acdc/executable", acdc)
+        source_spawn = fields["source_spawn"].text().strip()
+        self._source_spawn = Path(source_spawn).resolve() if source_spawn and Path(source_spawn).is_file() else None
+        if workspace and Path(workspace).is_dir():
+            new_root = Path(workspace).resolve()
+            if self._workspace_dir is None or self._workspace_dir.resolve() != new_root:
+                self._workspace_id_index_root = None
+            self._workspace_dir = new_root
+            self._project_profile_root = new_root
+            self._refresh_workspace_browser()
+        self.statusBar().showMessage("Project paths saved for this workspace")
 
     def _select_workspace_file(self) -> None:
         if self._path is None:
@@ -646,10 +1003,7 @@ class MainWindow(QMainWindow):
         filename = item.data(0, Qt.ItemDataRole.UserRole)
         if not filename:
             return
-        try:
-            self.load_file(Path(filename))
-        except (OSError, UnicodeError) as error:
-            QMessageBox.warning(self, "Could not open workspace file", str(error))
+        self._navigate_to(Path(filename), 1)
 
     def _confirm_unsaved_changes(self) -> bool:
         choice = QMessageBox.warning(
@@ -684,7 +1038,7 @@ class MainWindow(QMainWindow):
     def _selected_schema(self) -> ObjectSchema:
         profile_id = self._profile_selector.currentData()
         profile = self._profiles.resolve(profile_id)
-        if profile.schema.fields or profile.schema.identity_field:
+        if profile.schema.fields or profile.schema.identity_field or profile.schema.reference_fields:
             return profile.schema
         adapter = self._adapters.get(profile.adapter_id)
         return adapter.object_schema if adapter else ObjectSchema()
@@ -731,7 +1085,17 @@ class MainWindow(QMainWindow):
     def _refresh_diagnostics(self, *_args: object) -> None:
         if self._document is None:
             return
-        issues = validate_document(self._document, self._selected_schema())
+        schema = self._selected_schema()
+        issues = list(validate_document(self._document, schema))
+        if schema.identity_field and schema.reference_fields:
+            if self._workspace_dir is not None and self._workspace_dir.is_dir():
+                reference_documents = [
+                    (str(path), parse_ltx(text))
+                    for path, text in self._workspace_texts(self._workspace_dir, read_disk=False).items()
+                ]
+            else:
+                reference_documents = [(self._path.name if self._path else "current file", self._document)]
+            issues.extend(validate_workspace_references(reference_documents, schema))
         self._diagnostics.clear()
         if not issues:
             self._diagnostics.addTopLevelItem(QTreeWidgetItem(["OK", "—", "No structural issues found for this profile."]))
@@ -739,7 +1103,11 @@ class MainWindow(QMainWindow):
             severity = "Error" if issue.severity == "error" else "Warning"
             location = f"Line {issue.line} · [{issue.section}]" if issue.section else f"Line {issue.line}"
             item = QTreeWidgetItem([severity, location, issue.message])
-            item.setData(0, Qt.ItemDataRole.UserRole, issue.section)
+            item.setData(
+                0,
+                Qt.ItemDataRole.UserRole,
+                (issue.section, issue.file_path, issue.line) if issue.file_path else issue.section,
+            )
             self._diagnostics.addTopLevelItem(item)
         errors = sum(issue.severity == "error" for issue in issues)
         warnings = len(issues) - errors
@@ -748,7 +1116,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{state}{self._path or 'Untitled'} · {profile_name} · {errors} errors, {warnings} warnings")
 
     def _select_diagnostic_section(self, item: QTreeWidgetItem, _column: int) -> None:
-        section_name = item.data(0, Qt.ItemDataRole.UserRole)
+        location = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(location, tuple):
+            section_name, file_path, line = location
+            self._navigate_to(Path(file_path), line)
+        else:
+            section_name = location
         if not section_name:
             return
         for index in range(self._tree.topLevelItemCount()):
@@ -769,10 +1142,12 @@ class MainWindow(QMainWindow):
         if not filename:
             return
         self._backend_settings.setValue("universal_acdc/executable", filename)
+        self._remember_project_path("acdc", Path(filename))
         self.statusBar().showMessage(f"Universal ACDC configured: {filename}")
 
     def _acdc_backend(self) -> UniversalACDCBackend:
-        executable = self._backend_settings.value("universal_acdc/executable", "")
+        configured = str(self._backend_settings.value(self._project_setting_key("acdc"), ""))
+        executable = configured if configured and Path(configured).exists() else self._backend_settings.value("universal_acdc/executable", "")
         if not executable:
             raise BackendError("Configure the Universal ACDC executable first from Backend → Configure Universal ACDC…")
         return UniversalACDCBackend(Path(executable))
@@ -795,11 +1170,6 @@ class MainWindow(QMainWindow):
             return
         if self._dirty and not self._confirm_unsaved_changes():
             return
-        try:
-            backend = self._acdc_backend()
-        except BackendError as error:
-            QMessageBox.warning(self, "Universal ACDC", str(error))
-            return
         filename, _ = QFileDialog.getOpenFileName(self, "Select binary spawn", "", "Spawn files (*.spawn);;All files (*)")
         if not filename:
             return
@@ -809,20 +1179,34 @@ class MainWindow(QMainWindow):
         if not output:
             return
 
+        self._project_profile_root = Path(output).resolve()
+        self._remember_project_path("workspace", Path(output).resolve())
+        self._remember_project_path("source_spawn", source)
+        try:
+            backend = self._acdc_backend()
+        except BackendError as error:
+            QMessageBox.warning(self, "Universal ACDC", str(error))
+            return
+        saved_graph = str(self._backend_settings.value(self._project_setting_key("game_graph"), ""))
         graph_dir = self._ask_optional_directory(
             "Game graph",
             "Does this spawn require an external game.graph directory? Choose Yes to locate it.",
-            source.parent,
+            Path(saved_graph) if saved_graph else source.parent,
         )
         if graph_dir is False:
             return
+        if isinstance(graph_dir, Path):
+            self._remember_project_path("game_graph", graph_dir)
+        saved_configs = str(self._backend_settings.value(self._project_setting_key("mod_configs"), ""))
         scan_dir = self._ask_optional_directory(
             "Mod configs",
             "Should ACDC scan this mod's config/configs folder for custom sections?",
-            source.parent,
+            Path(saved_configs) if saved_configs else source.parent,
         )
         if scan_dir is False:
             return
+        if isinstance(scan_dir, Path):
+            self._remember_project_path("mod_configs", scan_dir)
         level_spawn = source.name.lower().startswith("level.")
         context = (Path(output).resolve(), source)
         self._start_backend_operation(
@@ -834,17 +1218,27 @@ class MainWindow(QMainWindow):
     def compile_workspace(self) -> None:
         if self._backend_worker is not None:
             return
-        try:
-            backend = self._acdc_backend()
-        except BackendError as error:
-            QMessageBox.warning(self, "Universal ACDC", str(error))
-            return
         start = self._workspace_dir or (self._path.parent if self._path else Path.home())
         folder = QFileDialog.getExistingDirectory(self, "Select unpacked ACDC workspace", str(start))
         if not folder:
             return
         source_dir = Path(folder).resolve()
+        self._project_profile_root = source_dir
+        self._remember_project_path("workspace", source_dir)
+        current_root = self._workspace_dir.resolve() if self._workspace_dir is not None else None
+        if current_root != source_dir:
+            self._workspace_dir = source_dir
+            self._workspace_id_index_root = None
+        saved_source = str(self._backend_settings.value(self._project_setting_key("source_spawn"), ""))
+        self._source_spawn = Path(saved_source).resolve() if saved_source and Path(saved_source).is_file() else None
+        try:
+            backend = self._acdc_backend()
+        except BackendError as error:
+            QMessageBox.warning(self, "Universal ACDC", str(error))
+            return
+        self._refresh_workspace_browser()
         level_spawn = (source_dir / "level_spawn.ltx").is_file() and not (source_dir / "all.ltx").exists()
+        self.review_workspace_changes()
         if not self._confirm_workspace_changes(source_dir):
             return
         suggested = str(self._suggested_compile_output(source_dir, level_spawn))
@@ -865,17 +1259,26 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        saved_configs = str(self._backend_settings.value(self._project_setting_key("mod_configs"), ""))
         scan_dir = self._ask_optional_directory(
             "Mod configs",
             "Should ACDC scan a mod config/configs folder for custom sections while compiling?",
-            source_dir,
+            Path(saved_configs) if saved_configs else source_dir,
         )
         if scan_dir is False:
             return
+        if isinstance(scan_dir, Path):
+            self._remember_project_path("mod_configs", scan_dir)
+        try:
+            backup = backup_workspace(source_dir, self._source_spawn, output)
+        except OSError as error:
+            QMessageBox.warning(self, "Backup failed", f"Compilation cancelled because the backup could not be created:\n{error}")
+            return
+        self.statusBar().showMessage(f"Workspace backup saved to {backup}")
         self._start_backend_operation(
             "compile",
             lambda: backend.compile_workspace(source_dir, output, scan_dir=scan_dir, level_spawn=level_spawn),
-            output,
+            {"output": output, "backup": backup, "workspace": source_dir},
         )
 
     def _start_backend_operation(self, operation: str, task, context: object) -> None:
@@ -930,7 +1333,19 @@ class MainWindow(QMainWindow):
             self._show_backend_success("Spawn unpacked", f"Workspace created at:\n{result.root}", result.report)
         elif operation == "compile" and isinstance(result, CompiledSpawn):
             self.statusBar().showMessage(f"Compiled spawn saved to {result.path}")
-            self._show_backend_success("Spawn compiled", f"Compiled spawn saved to:\n{result.path}", result.report)
+            backup = context.get("backup") if isinstance(context, dict) else None
+            message = f"Compiled spawn saved to:\n{result.path}"
+            if backup is not None:
+                message += f"\n\nBackup archive:\n{backup}"
+            if isinstance(context, dict) and isinstance(context.get("workspace"), Path):
+                root = context["workspace"]
+                changes = compare_workspaces(self._workspace_baseline, self._workspace_texts(root))
+                counts = {kind: sum(change.kind == kind for change in changes) for kind in ("added", "removed", "changed")}
+                message += (
+                    f"\n\nWorkspace changes compiled: {counts['added']} added, "
+                    f"{counts['removed']} removed, {counts['changed']} changed sections."
+                )
+            self._show_backend_success("Spawn compiled", message, result.report)
 
     def _show_backend_success(self, title: str, message: str, report) -> None:
         details = []

@@ -1,6 +1,6 @@
 from spawnforge.core.ltx import parse_ltx
 from spawnforge.core.model import objects_from_document
-from spawnforge.core.validation import FieldRule, ObjectSchema, validate_document
+from spawnforge.core.validation import FieldRule, ObjectSchema, validate_document, validate_workspace_references
 
 
 def test_interchange_model_keeps_unknown_and_duplicate_properties():
@@ -29,3 +29,18 @@ def test_schema_reports_required_invalid_and_duplicate_identity_fields():
 def test_unknown_fields_are_not_rejected_by_a_schema():
     document = parse_ltx("[object]\nfuture_engine_field = preserved\n")
     assert validate_document(document, ObjectSchema()) == ()
+
+
+def test_workspace_reference_validation_uses_only_configured_fields():
+    documents = [
+        ("a.ltx", parse_ltx("[target]\nid = 10 ; existing object\n[target2]\nid = 11\n")),
+        ("b.ltx", parse_ltx("[object]\nid = 20\ntarget_id = 10 ; a link\nother_id = 999\n")),
+    ]
+    schema = ObjectSchema(identity_field="id", reference_fields=("target_id",))
+    assert validate_workspace_references(documents, schema) == ()
+
+    missing = ("b.ltx", parse_ltx("[object]\nid = 20\ntarget_id = 999\n"))
+    issues = validate_workspace_references([documents[0], missing], schema)
+    assert len(issues) == 1
+    assert issues[0].code == "missing-reference"
+    assert "b.ltx" in issues[0].message

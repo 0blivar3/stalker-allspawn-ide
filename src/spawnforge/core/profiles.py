@@ -8,7 +8,7 @@ from typing import Any
 from .validation import FieldRule, ObjectSchema
 
 _PROFILE_KEYS = {"profile_id", "display_name", "adapter_id", "parent_id", "settings", "schema"}
-_SCHEMA_KEYS = {"fields", "identity_field"}
+_SCHEMA_KEYS = {"fields", "identity_field", "reference_fields"}
 _FIELD_KEYS = {"key", "required", "non_empty", "kind"}
 _VALUE_KINDS = {"text", "integer", "number", "vector3"}
 
@@ -60,6 +60,11 @@ def _profile_from_json(value: Any, index: int) -> ModProfile:
     identity_field = schema_data.get("identity_field")
     if identity_field is not None and (not isinstance(identity_field, str) or not identity_field.strip()):
         raise ValueError(f"{context}.schema.identity_field must be a non-empty string or null")
+    reference_fields = schema_data.get("reference_fields", [])
+    if not isinstance(reference_fields, list) or any(not isinstance(item, str) or not item.strip() for item in reference_fields):
+        raise ValueError(f"{context}.schema.reference_fields must be an array of non-empty strings")
+    if len({item.casefold() for item in reference_fields}) != len(reference_fields):
+        raise ValueError(f"{context}.schema.reference_fields must not contain duplicates")
 
     field_data = schema_data.get("fields", [])
     if not isinstance(field_data, list):
@@ -90,7 +95,7 @@ def _profile_from_json(value: Any, index: int) -> ModProfile:
         adapter_id=adapter_id,
         parent_id=parent_id,
         settings=dict(settings),
-        schema=ObjectSchema(tuple(rules), identity_field),
+        schema=ObjectSchema(tuple(rules), identity_field, tuple(reference_fields)),
     )
 
 
@@ -103,6 +108,7 @@ def _profile_to_json(profile: ModProfile) -> dict[str, Any]:
         "settings": profile.settings,
         "schema": {
             "identity_field": profile.schema.identity_field,
+            "reference_fields": list(profile.schema.reference_fields),
             "fields": [
                 {"key": rule.key, "required": rule.required, "non_empty": rule.non_empty, "kind": rule.kind}
                 for rule in profile.schema.fields
@@ -177,11 +183,15 @@ class ProfileRegistry:
         merged_settings: dict[str, str] = {}
         merged_fields: dict[str, FieldRule] = {}
         identity_field: str | None = None
+        reference_fields: list[str] = []
         for item in reversed(chain):
             merged_settings.update(item.settings)
             merged_fields.update((rule.key, rule) for rule in item.schema.fields)
             if item.schema.identity_field is not None:
                 identity_field = item.schema.identity_field
+            for key in item.schema.reference_fields:
+                if key.casefold() not in {value.casefold() for value in reference_fields}:
+                    reference_fields.append(key)
         leaf = chain[0]
         return ModProfile(
             leaf.profile_id,
@@ -189,7 +199,7 @@ class ProfileRegistry:
             leaf.adapter_id,
             leaf.parent_id,
             merged_settings,
-            ObjectSchema(tuple(merged_fields.values()), identity_field),
+            ObjectSchema(tuple(merged_fields.values()), identity_field, tuple(reference_fields)),
         )
 
 

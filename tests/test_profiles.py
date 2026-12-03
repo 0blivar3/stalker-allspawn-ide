@@ -24,7 +24,8 @@ def test_json_profiles_inherit_rules_and_round_trip(tmp_path):
         '"settings":{"format":"ltx"},"schema":{"fields":[{"key":"position","kind":"vector3"}]}},'
         '{"profile_id":"demo-mod","display_name":"Demo Mod","adapter_id":"custom-xray",'
         '"parent_id":"demo-base","settings":{"variant":"mod"},'
-        '"schema":{"identity_field":"id","fields":[{"key":"id","required":true,"kind":"integer"}]}}'
+        '"schema":{"identity_field":"id","reference_fields":["target_id"],'
+        '"fields":[{"key":"id","required":true,"kind":"integer"}]}}'
         ']}'
         , encoding="utf-8"
     )
@@ -35,6 +36,7 @@ def test_json_profiles_inherit_rules_and_round_trip(tmp_path):
     assert resolved.settings == {"format": "ltx", "variant": "mod"}
     assert resolved.schema.fields == (FieldRule("position", kind="vector3"), FieldRule("id", required=True, kind="integer"))
     assert resolved.schema.identity_field == "id"
+    assert resolved.schema.reference_fields == ("target_id",)
 
     saved = tmp_path / "saved.json"
     registry.save_json(saved)
