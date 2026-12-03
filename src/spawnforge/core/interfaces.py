@@ -6,6 +6,7 @@ from typing import Protocol, runtime_checkable
 
 from .ltx import SpawnDocument
 from .validation import ObjectSchema
+from .workspace import CompiledSpawn, SpawnWorkspace
 
 
 @dataclass(frozen=True)
@@ -25,10 +26,10 @@ class GameAdapter(Protocol):
 
 @runtime_checkable
 class SpawnBackend(Protocol):
-    """Contract for a future ACDC/other binary conversion integration."""
+    """Contract for external packed-spawn/workspace conversion tools."""
 
     backend_id: str
     display_name: str
 
-    def import_binary(self, path: Path) -> SpawnDocument: ...
-    def export_binary(self, document: SpawnDocument, path: Path) -> None: ...
+    def unpack_binary(self, path: Path, output_dir: Path, **options: object) -> SpawnWorkspace: ...
+    def compile_workspace(self, source_dir: Path, output_file: Path, **options: object) -> CompiledSpawn: ...

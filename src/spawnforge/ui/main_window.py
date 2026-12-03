@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 import re
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QObject, QRunnable, QSettings, QSignalBlocker, QThreadPool, Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
@@ -21,9 +21,30 @@ from PySide6.QtWidgets import (
 )
 
 from spawnforge.adapters import BUILTIN_ADAPTERS
+from spawnforge.backends.universal_acdc import BackendError, CompiledSpawn, SpawnWorkspace, UniversalACDCBackend
 from spawnforge.core.ltx import parse_ltx
 from spawnforge.core.profiles import built_in_profiles
 from spawnforge.core.validation import ObjectSchema, validate_document
+
+
+class _BackendSignals(QObject):
+    succeeded = Signal(object)
+    failed = Signal(object)
+
+
+class _BackendWorker(QRunnable):
+    def __init__(self, operation: str, task, context: object) -> None:
+        super().__init__()
+        self.operation = operation
+        self.task = task
+        self.context = context
+        self.signals = _BackendSignals()
+
+    def run(self) -> None:
+        try:
+            self.signals.succeeded.emit((self.operation, self.task(), self.context))
+        except Exception as error:  # surfaced in the UI thread
+            self.signals.failed.emit((self.operation, error, self.context))
 
 
 class MainWindow(QMainWindow):
@@ -31,6 +52,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.resize(1100, 760)
         self._path: Path | None = None
+        self._workspace_dir: Path | None = None
+        self._source_spawn: Path | None = None
         self._document = None
         self._profiles = built_in_profiles()
         self._adapters = {adapter.adapter_id: adapter for adapter in BUILTIN_ADAPTERS}
@@ -40,6 +63,8 @@ class MainWindow(QMainWindow):
         self._original_text = ""
         self._dirty = False
         self._loading = False
+        self._backend_settings = QSettings("SpawnForge", "SpawnForge")
+        self._backend_worker: _BackendWorker | None = None
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["Sections and fields"])
@@ -60,7 +85,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._diagnostics)
         splitter.setSizes([560, 200])
         self.setCentralWidget(splitter)
-        self.statusBar().showMessage("Open or create a text/LTX document. Binary all.spawn support is not available yet.")
+        self.statusBar().showMessage("Open a text/LTX file or configure Universal ACDC to unpack a binary spawn.")
 
         toolbar = QToolBar("Project profile", self)
         toolbar.setMovable(False)
@@ -92,6 +117,17 @@ class MainWindow(QMainWindow):
         save_profiles_action = QAction("Save profiles as JSON…", self)
         save_profiles_action.triggered.connect(self.choose_profiles_save_path)
         profile_menu.addAction(save_profiles_action)
+
+        backend_menu = self.menuBar().addMenu("Backend")
+        configure_acdc_action = QAction("Configure Universal ACDC…", self)
+        configure_acdc_action.triggered.connect(self.configure_acdc)
+        backend_menu.addAction(configure_acdc_action)
+        unpack_action = QAction("Decompile binary spawn…", self)
+        unpack_action.triggered.connect(self.decompile_spawn)
+        backend_menu.addAction(unpack_action)
+        compile_action = QAction("Compile ACDC workspace…", self)
+        compile_action.triggered.connect(self.compile_workspace)
+        backend_menu.addAction(compile_action)
         self._update_window_title()
 
     def _decode_file(self, data: bytes) -> tuple[str, str, bool]:
@@ -125,6 +161,9 @@ class MainWindow(QMainWindow):
         raw = path.read_bytes()
         text, encoding, has_bom = self._decode_file(raw)
         self._path = path
+        if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
+            self._workspace_dir = None
+            self._source_spawn = None
         self._encoding = encoding
         self._has_utf8_bom = has_bom
         self._newline = self._detect_newline(text)
@@ -205,7 +244,10 @@ class MainWindow(QMainWindow):
         return choice == QMessageBox.StandardButton.Discard
 
     def closeEvent(self, event) -> None:
-        if not self._dirty or self._confirm_unsaved_changes():
+        if self._backend_worker is not None:
+            QMessageBox.information(self, "Universal ACDC is running", "Wait for the current conversion to finish before closing SpawnForge.")
+            event.ignore()
+        elif not self._dirty or self._confirm_unsaved_changes():
             event.accept()
         else:
             event.ignore()
@@ -291,3 +333,155 @@ class MainWindow(QMainWindow):
                 section_item.setExpanded(True)
                 self._tree.setCurrentItem(section_item)
                 break
+
+    def configure_acdc(self) -> None:
+        current = str(self._backend_settings.value("universal_acdc/executable", ""))
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Universal ACDC",
+            current,
+            "Universal ACDC (*.exe *.pl);;All files (*)",
+        )
+        if not filename:
+            return
+        self._backend_settings.setValue("universal_acdc/executable", filename)
+        self.statusBar().showMessage(f"Universal ACDC configured: {filename}")
+
+    def _acdc_backend(self) -> UniversalACDCBackend:
+        executable = self._backend_settings.value("universal_acdc/executable", "")
+        if not executable:
+            raise BackendError("Configure the Universal ACDC executable first from Backend → Configure Universal ACDC…")
+        return UniversalACDCBackend(Path(executable))
+
+    def _ask_optional_directory(self, title: str, prompt: str, start: Path | None = None) -> Path | None | bool:
+        answer = QMessageBox.question(
+            self,
+            title,
+            prompt,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.No:
+            return None
+        folder = QFileDialog.getExistingDirectory(self, title, str(start or ""))
+        return Path(folder) if folder else False
+
+    def decompile_spawn(self) -> None:
+        if self._backend_worker is not None:
+            return
+        if self._dirty and not self._confirm_unsaved_changes():
+            return
+        try:
+            backend = self._acdc_backend()
+        except BackendError as error:
+            QMessageBox.warning(self, "Universal ACDC", str(error))
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "Select binary spawn", "", "Spawn files (*.spawn);;All files (*)")
+        if not filename:
+            return
+        source = Path(filename).resolve()
+        suggested = str(source.parent / f"{source.stem}_unpacked")
+        output, _ = QFileDialog.getSaveFileName(self, "Choose a new workspace folder", suggested, "Folder name (*)")
+        if not output:
+            return
+
+        graph_dir = self._ask_optional_directory(
+            "Game graph",
+            "Does this spawn require an external game.graph directory? Choose Yes to locate it.",
+            source.parent,
+        )
+        if graph_dir is False:
+            return
+        scan_dir = self._ask_optional_directory(
+            "Mod configs",
+            "Should ACDC scan this mod's config/configs folder for custom sections?",
+            source.parent,
+        )
+        if scan_dir is False:
+            return
+        level_spawn = source.name.lower().startswith("level.")
+        context = (Path(output).resolve(), source)
+        self._start_backend_operation(
+            "unpack",
+            lambda: backend.unpack_binary(source, context[0], graph_dir=graph_dir, scan_dir=scan_dir, level_spawn=level_spawn),
+            context,
+        )
+
+    def compile_workspace(self) -> None:
+        if self._backend_worker is not None:
+            return
+        try:
+            backend = self._acdc_backend()
+        except BackendError as error:
+            QMessageBox.warning(self, "Universal ACDC", str(error))
+            return
+        start = self._workspace_dir or (self._path.parent if self._path else Path.home())
+        folder = QFileDialog.getExistingDirectory(self, "Select unpacked ACDC workspace", str(start))
+        if not folder:
+            return
+        source_dir = Path(folder).resolve()
+        level_spawn = (source_dir / "level_spawn.ltx").is_file() and not (source_dir / "all.ltx").exists()
+        if self._dirty and self._path and self._path.resolve().is_relative_to(source_dir):
+            if not self._confirm_unsaved_changes():
+                return
+        suggested = str(source_dir / ("level.spawn.new" if level_spawn else "all.spawn.new"))
+        filename, _ = QFileDialog.getSaveFileName(self, "Choose compiled spawn output", suggested, "Spawn files (*.spawn);;All files (*)")
+        if not filename:
+            return
+        output = Path(filename).resolve()
+        if self._source_spawn and output == self._source_spawn.resolve():
+            QMessageBox.warning(self, "Choose another output", "The compiled output cannot replace the original spawn file.")
+            return
+        if output.exists():
+            answer = QMessageBox.question(
+                self,
+                "Replace existing file?",
+                f"Replace {output.name} after compilation succeeds?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        scan_dir = self._ask_optional_directory(
+            "Mod configs",
+            "Should ACDC scan a mod config/configs folder for custom sections while compiling?",
+            source_dir,
+        )
+        if scan_dir is False:
+            return
+        self._start_backend_operation(
+            "compile",
+            lambda: backend.compile_workspace(source_dir, output, scan_dir=scan_dir, level_spawn=level_spawn),
+            output,
+        )
+
+    def _start_backend_operation(self, operation: str, task, context: object) -> None:
+        worker = _BackendWorker(operation, task, context)
+        worker.signals.succeeded.connect(self._backend_operation_succeeded)
+        worker.signals.failed.connect(self._backend_operation_failed)
+        self._backend_worker = worker
+        self._editor.setReadOnly(True)
+        self.statusBar().showMessage(f"Universal ACDC is running: {operation}…")
+        QThreadPool.globalInstance().start(worker)
+
+    def _backend_operation_succeeded(self, payload: object) -> None:
+        operation, result, context = payload
+        self._backend_worker = None
+        self._editor.setReadOnly(False)
+        if operation == "unpack" and isinstance(result, SpawnWorkspace):
+            output_dir, source_spawn = context
+            self._workspace_dir = result.root
+            self._source_spawn = source_spawn
+            self.load_file(result.entry_file)
+            self._workspace_dir = result.root
+            QMessageBox.information(self, "Spawn unpacked", f"Workspace created at:\n{result.root}")
+        elif operation == "compile" and isinstance(result, CompiledSpawn):
+            self.statusBar().showMessage(f"Compiled spawn saved to {result.path}")
+            QMessageBox.information(self, "Spawn compiled", f"Compiled spawn saved to:\n{result.path}")
+
+    def _backend_operation_failed(self, payload: object) -> None:
+        operation, error, _context = payload
+        self._backend_worker = None
+        self._editor.setReadOnly(False)
+        self.statusBar().showMessage(f"Universal ACDC {operation} failed")
+        QMessageBox.critical(self, "Universal ACDC failed", str(error))
