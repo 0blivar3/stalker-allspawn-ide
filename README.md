@@ -11,6 +11,7 @@ SpawnForge is an early, profile-driven desktop workbench for inspecting S.T.A.L.
 - JSON profile import/export from the desktop UI, including inherited validation rules.
 - A neutral section-backed object model that keeps ordered and duplicate properties, plus a schema-driven validator for required fields, value types, and identities.
 - Optional Universal ACDC integration for unpacking `all.spawn`/`level.spawn` into a text workspace and compiling that workspace back to a spawn file. ACDC itself is not bundled.
+- A workspace browser that lists every LTX file emitted by ACDC; opening a different file keeps the workspace root available for compilation.
 
 ## Run
 
@@ -41,7 +42,7 @@ Open a text/LTX document from **File → Open** or press `Ctrl+O`. Edits update 
 
 ## Universal ACDC
 
-Install Universal ACDC separately, then choose **Backend → Configure Universal ACDC…** and select its executable or Perl script. **Backend → Decompile binary spawn…** creates a new workspace folder and opens its `all.ltx` (or `level_spawn.ltx`) in the editor. You may optionally provide a folder containing `game.graph` and/or a mod `config/configs` folder for section scanning. **Backend → Compile ACDC workspace…** compiles the complete workspace to a new `.spawn` file. The tool runs outside the UI thread; failed imports discard their staging folder, and compilation writes to a temporary file before replacing the selected output after success.
+Install Universal ACDC separately, then choose **Backend → Configure Universal ACDC…** and select its executable or Perl script. **Backend → Decompile binary spawn…** creates a new workspace folder and opens its `all.ltx` (or `level_spawn.ltx`) in the editor. The **ACDC Workspace** panel lists all `.ltx` files in that folder; activate a file to edit it. If the current document has unsaved changes, SpawnForge asks whether to save, discard, or cancel before switching. Sidecar files remain in the workspace and are included when compiling. You may optionally provide a folder containing `game.graph` and/or a mod `config/configs` folder for section scanning. **Backend → Compile ACDC workspace…** compiles the complete workspace to a new `.spawn` file. The tool runs outside the UI thread; failed imports discard their staging folder, and compilation writes to a temporary file before replacing the selected output after success.
 
 The adapter follows Universal ACDC's documented `-d <spawn> -out <folder>` and `-compile <folder> -out <file>` commands. ACDC is external, so an installed copy is required for real conversions. The automated tests exercise the process contract with a small test launcher; they do not claim a real game spawn was converted.
 
@@ -70,7 +71,7 @@ Supported field kinds are `text`, `integer`, `number`, and `vector3`. `required`
 
 ## Next milestones
 
-1. Add a workspace browser so users can open every LTX and linked sidecar produced by ACDC.
+1. Add safe editing for linked sidecar formats and explicit LTX include navigation.
 2. Add game-specific profile rules from real, redistributable examples.
 3. Expand the object editor only when the import/export model can preserve unsupported fields safely.
 

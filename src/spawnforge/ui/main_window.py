@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, QRunnable, QSettings, QSignalBlocker, QThrea
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
+    QDockWidget,
     QFileDialog,
     QLabel,
     QMainWindow,
@@ -68,6 +69,14 @@ class MainWindow(QMainWindow):
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["Sections and fields"])
+        self._workspace_tree = QTreeWidget()
+        self._workspace_tree.setHeaderLabels(["LTX files"])
+        self._workspace_tree.itemActivated.connect(self._open_workspace_item)
+        self._workspace_dock = QDockWidget("ACDC Workspace", self)
+        self._workspace_dock.setObjectName("workspaceDock")
+        self._workspace_dock.setWidget(self._workspace_tree)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._workspace_dock)
+        self._workspace_dock.hide()
         self._editor = QPlainTextEdit()
         self._editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self._editor.textChanged.connect(self._on_text_changed)
@@ -164,6 +173,7 @@ class MainWindow(QMainWindow):
         if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
             self._workspace_dir = None
             self._source_spawn = None
+            self._refresh_workspace_browser()
         self._encoding = encoding
         self._has_utf8_bom = has_bom
         self._newline = self._detect_newline(text)
@@ -224,12 +234,46 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Could not save document", str(error))
             return False
         self._path = path
+        if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
+            self._workspace_dir = None
+            self._source_spawn = None
+            self._refresh_workspace_browser()
         self._original_text = self._editor.toPlainText()
         self._dirty = False
         self._editor.document().setModified(False)
         self._update_window_title()
         self.statusBar().showMessage(f"Saved {path}")
         return True
+
+    def _refresh_workspace_browser(self) -> None:
+        self._workspace_tree.clear()
+        if self._workspace_dir is None or not self._workspace_dir.is_dir():
+            self._workspace_dock.hide()
+            return
+        paths = sorted(
+            (path for path in self._workspace_dir.rglob("*") if path.is_file() and path.suffix.lower() == ".ltx"),
+            key=lambda path: path.relative_to(self._workspace_dir).as_posix().casefold(),
+        )
+        for path in paths:
+            item = QTreeWidgetItem([path.relative_to(self._workspace_dir).as_posix()])
+            item.setData(0, Qt.ItemDataRole.UserRole, str(path))
+            item.setToolTip(0, str(path))
+            self._workspace_tree.addTopLevelItem(item)
+            if self._path and path.resolve() == self._path.resolve():
+                self._workspace_tree.setCurrentItem(item)
+        self._workspace_dock.setWindowTitle(f"ACDC Workspace — {len(paths)} LTX files")
+        self._workspace_dock.show()
+
+    def _open_workspace_item(self, item: QTreeWidgetItem, _column: int) -> None:
+        filename = item.data(0, Qt.ItemDataRole.UserRole)
+        if not filename:
+            return
+        if self._dirty and not self._confirm_unsaved_changes():
+            return
+        try:
+            self.load_file(Path(filename))
+        except (OSError, UnicodeError) as error:
+            QMessageBox.warning(self, "Could not open workspace file", str(error))
 
     def _confirm_unsaved_changes(self) -> bool:
         choice = QMessageBox.warning(
@@ -474,6 +518,7 @@ class MainWindow(QMainWindow):
             self._source_spawn = source_spawn
             self.load_file(result.entry_file)
             self._workspace_dir = result.root
+            self._refresh_workspace_browser()
             QMessageBox.information(self, "Spawn unpacked", f"Workspace created at:\n{result.root}")
         elif operation == "compile" and isinstance(result, CompiledSpawn):
             self.statusBar().showMessage(f"Compiled spawn saved to {result.path}")

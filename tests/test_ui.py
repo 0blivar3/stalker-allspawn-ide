@@ -80,3 +80,29 @@ def test_open_and_save_supports_legacy_cp1251_text(tmp_path):
     assert source.read_bytes() == "[object]\ncaption = бандит\n".encode("cp1251")
     window.close()
     app.processEvents()
+
+
+def test_workspace_browser_opens_ltx_and_keeps_workspace_for_compilation(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    nested = workspace / "levels"
+    nested.mkdir(parents=True)
+    (workspace / "all.ltx").write_text("[spawn]\n", encoding="utf-8")
+    level_file = nested / "alife_test.ltx"
+    level_file.write_text("[object]\nname = test\n", encoding="utf-8")
+    (workspace / "graph.bin").write_bytes(b"sidecar")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window._refresh_workspace_browser()
+
+    labels = [window._workspace_tree.topLevelItem(i).text(0) for i in range(window._workspace_tree.topLevelItemCount())]
+    assert labels == ["all.ltx", "levels/alife_test.ltx"]
+    item = window._workspace_tree.topLevelItem(1)
+    window._open_workspace_item(item, 0)
+
+    assert window._path == level_file
+    assert window._editor.toPlainText() == "[object]\nname = test\n"
+    assert window._workspace_dir == workspace
+    window.close()
+    app.processEvents()
