@@ -29,6 +29,17 @@ Alternatively: `python -m spawnforge.app`.
 
 To run the tests: `pytest`.
 
+## Windows preview build
+
+The GitHub Actions **Windows preview build** workflow creates a downloadable `SpawnForge-windows-x64` artifact after changes are pushed to `main`. Download and extract the artifact, then run `SpawnForge.exe`. Universal ACDC is not bundled; configure your separate ACDC install from the app's Backend menu. This is an unpacked preview build, not an installer.
+
+To build the same folder locally on Windows:
+
+```powershell
+python -m pip install -e ".[package]"
+pyinstaller --clean --noconfirm --windowed --name SpawnForge --collect-all PySide6 --collect-all shiboken6 --paths src src/spawnforge/app.py
+```
+
 ## Architecture
 
 `spawnforge.core` contains game-independent document models, text parsing, profile resolution, and protocols. `spawnforge.adapters` contains stable game/mod adapter identities; game-specific behavior can be added behind the core interfaces. `spawnforge.ui` is a thin PySide6 shell and uses the core text reader. Binary conversion belongs behind `SpawnBackend`, keeping external tool discovery/process handling out of the domain model.
@@ -76,7 +87,7 @@ Supported field kinds are `text`, `integer`, `number`, and `vector3`. `required`
 
 1. Add safe editing for linked sidecar formats and explicit LTX include navigation.
 2. Validate the full unpack/edit/compile cycle against real, legally usable game data.
-3. Package the app for the target desktop platform and document tested game/tool versions.
+3. Package the app as a Windows installer and document tested game/tool versions.
 
 ## Development
 

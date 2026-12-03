@@ -12,6 +12,7 @@ dependencies = ["PySide6-Essentials>=6.6"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+package = ["pyinstaller>=6.10,<7"]
 
 [project.scripts]
 spawnforge = "spawnforge.app:main"
