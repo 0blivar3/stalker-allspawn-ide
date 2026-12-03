@@ -44,3 +44,39 @@ def test_loaded_json_profile_applies_its_validation_rules(tmp_path):
     assert any("Required field 'id'" in window._diagnostics.topLevelItem(i).text(2) for i in range(window._diagnostics.topLevelItemCount()))
     window.close()
     app.processEvents()
+
+
+def test_edit_and_save_preserves_unknown_lines_bom_and_crlf(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    source = tmp_path / "source.ltx"
+    original = b"\xef\xbb\xbf[object]\r\nname = stalker\r\nfuture_field = keep this\r\n"
+    source.write_bytes(original)
+
+    window = MainWindow()
+    window.load_file(source)
+    assert window._editor.toPlainText() == "[object]\nname = stalker\nfuture_field = keep this\n"
+
+    window._editor.setPlainText("[object]\nname = bandit\nfuture_field = keep this\n")
+    assert window._dirty
+    assert window._tree.topLevelItem(0).childCount() == 2
+    assert window.save_file()
+
+    assert source.read_bytes() == b"\xef\xbb\xbf[object]\r\nname = bandit\r\nfuture_field = keep this\r\n"
+    assert not window._dirty
+    window.close()
+    app.processEvents()
+
+
+def test_open_and_save_supports_legacy_cp1251_text(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    source = tmp_path / "legacy.ltx"
+    source.write_bytes("[object]\ncaption = сталкер\n".encode("cp1251"))
+
+    window = MainWindow()
+    window.load_file(source)
+    window._editor.setPlainText("[object]\ncaption = бандит\n")
+
+    assert window.save_file()
+    assert source.read_bytes() == "[object]\ncaption = бандит\n".encode("cp1251")
+    window.close()
+    app.processEvents()

@@ -5,7 +5,7 @@ SpawnForge is an early, profile-driven desktop workbench for inspecting S.T.A.L.
 ## Current scope
 
 - Python 3.10+ and PySide6 desktop shell.
-- Text/LTX import that indexes section headers and simple `key = value` lines. The original source is retained and round-trips unchanged, including syntax the indexer does not understand.
+- Text/LTX editing with a live section/field outline and diagnostics. Unknown lines remain in the editable source; saves retain UTF-8 BOM, detected line endings, and legacy Windows-1251 text where applicable.
 - Adapter identities for Shadow of Chernobyl, Clear Sky, Call of Pripyat, Call of Chernobyl, Anomaly, and custom X-Ray projects. These are extension descriptors, not claims of game-specific validation.
 - Mod profiles with explicit parent inheritance and child overrides.
 - JSON profile import/export from the desktop UI, including inherited validation rules.
@@ -36,6 +36,8 @@ The text reader is intentionally conservative: it indexes only sections and simp
 ## User profiles
 
 Use **Profiles → Load profile JSON…** to add profiles, or **Profiles → Save profiles as JSON…** to export the current registry. A profile may extend a built-in profile or another profile in the same file. Child field rules replace inherited rules with the same key; other parent rules and settings are inherited. Invalid files are rejected as a whole, with a message identifying the invalid value or missing parent.
+
+Open a text/LTX document from **File → Open** or press `Ctrl+O`. Edits update the section outline and diagnostics as you type. Use `Ctrl+S` to save and `Ctrl+Shift+S` to choose another path. The editor retains unrecognized lines as text; it does not yet interpret or validate their game-specific meaning. Edited files use the detected dominant line ending, and the original UTF-8 BOM or CP1251 encoding is kept when saving.
 
 ```json
 {
