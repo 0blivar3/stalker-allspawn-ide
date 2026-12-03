@@ -31,7 +31,7 @@ jobs:
       - name: Install and launch smoke test
         shell: pwsh
         run: |
-          $installDir = Join-Path $env:RUNNER_TEMP "SpawnForge Smoke Test"
+          $installDir = Join-Path $env:RUNNER_TEMP "SpawnForge-Smoke-Test"
           $installer = Join-Path $PWD "dist\SpawnForge-Setup-x64.exe"
           $install = Start-Process -FilePath $installer -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir") -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)" }
