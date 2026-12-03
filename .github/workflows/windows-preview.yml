@@ -24,11 +24,38 @@ jobs:
           pyinstaller --clean --noconfirm --windowed --name SpawnForge
           --collect-all PySide6 --collect-all shiboken6 --paths src
           src/spawnforge/app.py
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build Windows installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "installer\SpawnForge.iss"'
+      - name: Install and launch smoke test
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "SpawnForge Smoke Test"
+          $installer = Join-Path $PWD "dist\SpawnForge-Setup-x64.exe"
+          $install = Start-Process -FilePath $installer -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)" }
+          $appPath = Join-Path $installDir "SpawnForge.exe"
+          if (-not (Test-Path $appPath)) { throw "Installed SpawnForge.exe was not found" }
+          $app = Start-Process -FilePath $appPath -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "SpawnForge exited during the launch smoke test" }
+          Stop-Process -Id $app.Id -Force
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          $remove = Start-Process -FilePath $uninstaller -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "Uninstaller exited with code $($remove.ExitCode)" }
+          if (Test-Path $appPath) { throw "SpawnForge files remained after uninstall" }
       - name: Package preview artifact
         run: Compress-Archive -Path dist/SpawnForge -DestinationPath dist/SpawnForge-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: SpawnForge-windows-x64
           path: dist/SpawnForge-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpawnForge-Setup-x64
+          path: dist/SpawnForge-Setup-x64.exe
           if-no-files-found: error
           retention-days: 30

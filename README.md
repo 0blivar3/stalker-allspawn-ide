@@ -33,7 +33,7 @@ To run the tests: `pytest`.
 
 ## Windows preview build
 
-The GitHub Actions **Windows preview build** workflow creates a downloadable `SpawnForge-windows-x64` artifact after changes are pushed to `main`. Download and extract the artifact, then run `SpawnForge.exe`. Universal ACDC is not bundled; configure your separate ACDC install from the app's Backend menu. This is an unpacked preview build, not an installer.
+The GitHub Actions **Windows preview build** workflow creates two downloadable artifacts after changes are pushed to `main`: `SpawnForge-Setup-x64` (installer) and `SpawnForge-windows-x64` (portable ZIP). The workflow installs, launches, and uninstalls a clean copy before publishing. Universal ACDC is not bundled; configure its separate install from the app's Backend menu.
 
 To build the same folder locally on Windows:
 
@@ -52,15 +52,15 @@ The text reader is intentionally conservative: it indexes only sections and simp
 
 Use **Profiles → Load profile JSON…** to add profiles, or **Profiles → Save profiles as JSON…** to export the current registry. A profile may extend a built-in profile or another profile in the same file. Child field rules replace inherited rules with the same key; other parent rules and settings are inherited. Invalid files are rejected as a whole, with a message identifying the invalid value or missing parent.
 
-Open a text/LTX document from **File → Open** or press `Ctrl+O`. Edits update the section outline and diagnostics as you type. Use `Ctrl+S` to save and `Ctrl+Shift+S` to choose another path. The editor retains unrecognized lines as text; it does not yet interpret or validate their game-specific meaning. Edited files use the detected dominant line ending, and the original UTF-8 BOM or CP1251 encoding is kept when saving.
+Open a text/LTX document from **File → Open** or press `Ctrl+O`. Edits update the section outline and diagnostics as you type. LTX highlighting is visual aid only; the editor retains unrecognized lines as text and does not interpret game-specific meaning. Use `Ctrl+S` to save, `Ctrl+Shift+S` to save all changed tabs, and `Ctrl+Alt+S` for Save As. The original UTF-8 BOM or CP1251 encoding and detected dominant line ending are kept when saving. `Ctrl+G` jumps to a line.
 
 ## Universal ACDC
 
 Install Universal ACDC separately, then choose **Backend → Configure Universal ACDC…** and select its executable or Perl script. **Backend → Decompile binary spawn…** creates a new workspace folder and opens its `all.ltx` (or `level_spawn.ltx`) in the editor. The **ACDC Workspace** panel lists all `.ltx` files in that folder; activate a file to open it in a tab. Sidecar files remain in the workspace and are included when compiling. You may optionally provide a folder containing `game.graph` and/or a mod `config/configs` folder for section scanning. **Backend → Compile ACDC workspace…** compiles the complete workspace to a new `.spawn` file. The tool runs outside the UI thread; failed imports discard their staging folder, and compilation writes to a temporary file before replacing the selected output after success.
 
-Open several files at once; each tab tracks its own unsaved changes. Closing a changed tab or exiting asks whether to save, discard, or cancel. Use **File → Find in open files…** (`Ctrl+Shift+F`) to search all open tabs; activate a result to jump to its line. Before compiling, SpawnForge checks every changed file inside that workspace and asks to save it. The suggested compiled spawn path is next to the workspace, since ACDC does not allow writing into the workspace folder.
+Open several files at once; each tab tracks its own unsaved changes. Closing a changed tab or exiting asks whether to save, discard, or cancel. Use **File → Find in workspace…** (`Ctrl+Shift+F`) to search every `.ltx` file, including closed files; activate a result to jump to its line. The same panel can replace text case-insensitively across the workspace after showing the affected files and asking for confirmation. Replaced files open as unsaved tabs for review. Before compiling, SpawnForge lists changed workspace files and can save them all; compilation always uses files on disk. The suggested compiled spawn path is next to the workspace, since ACDC does not allow writing into the workspace folder. ACDC output and diagnostic messages are available in the success dialog's details.
 
-The adapter follows Universal ACDC's documented `-d <spawn> -out <folder>` and `-compile <folder> -out <file>` commands. ACDC is external, so an installed copy is required for real conversions. The automated tests exercise the process contract with a small test launcher; they do not claim a real game spawn was converted.
+The adapter follows Universal ACDC's documented `-d <spawn> -out <folder>` and `-compile <folder> -out <file>` commands. ACDC is external, so an installed copy is required for conversions. Automated tests exercise the process contract with a small test launcher. A user has also confirmed a SoC round trip loaded in-game and a Gauss gun added through the edited spawn appeared in the player's inventory; this is a successful check on one setup, not a compatibility claim for every game or mod.
 
 ```json
 {
@@ -88,8 +88,8 @@ Supported field kinds are `text`, `integer`, `number`, and `vector3`. `required`
 ## Next milestones
 
 1. Add safe editing for linked sidecar formats and explicit LTX include navigation.
-2. Validate the full unpack/edit/compile cycle against real, legally usable game data.
-3. Package the app as a Windows installer and document tested game/tool versions.
+2. Expand real-world checks across game versions and representative mods/tool configurations.
+3. Keep the Windows installer and portable build stable, and document tested game/tool versions as users report them.
 
 ## Development
 

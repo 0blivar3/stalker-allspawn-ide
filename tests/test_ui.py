@@ -2,7 +2,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from spawnforge.ui.main_window import MainWindow
 
@@ -129,7 +129,7 @@ def test_tabs_keep_unsaved_documents_separate_and_search_jumps_to_match(tmp_path
     assert window._editor.toPlainText() == "[spawn]\nname = edited\n"
 
     window._search_input.setText("position = 0")
-    window.search_open_files()
+    window.search_workspace()
     assert window._search_results.count() == 1
     result = window._search_results.item(0)
     window._open_search_result(result)
@@ -141,7 +141,7 @@ def test_tabs_keep_unsaved_documents_separate_and_search_jumps_to_match(tmp_path
     app.processEvents()
 
 
-def test_compile_guard_checks_unsaved_files_in_inactive_workspace_tabs(tmp_path):
+def test_compile_guard_offers_save_all_for_unsaved_workspace_tabs(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -159,11 +159,16 @@ def test_compile_guard_checks_unsaved_files_in_inactive_workspace_tabs(tmp_path)
     assert window._editor is not first_editor
     assert window._dirty is False
 
-    prompts = []
-    window._confirm_unsaved_changes = lambda: prompts.append(window._path) or False
+    dialogs = []
+
+    def cancel_dialog(box):
+        dialogs.append(box)
+        next(button for button in box.buttons() if button.text() == "Cancel").click()
+
+    monkeypatch.setattr(QMessageBox, "exec", cancel_dialog)
     assert not window._confirm_workspace_changes(workspace)
-    assert prompts == [first.resolve()]
-    assert window._tabs.currentWidget() is first_editor
+    assert "1 changed file(s)" in dialogs[-1].text()
+    assert str(first.resolve()) in dialogs[-1].detailedText()
 
     window._tab_states[first_editor].dirty = False
     window.close()
@@ -180,3 +185,72 @@ def test_compile_output_suggestion_is_next_to_not_inside_workspace(tmp_path):
     assert suggested == tmp_path / "all_roundtrip.spawn"
     assert level_suggested == tmp_path / "level_roundtrip.spawn"
     assert suggested.parent != workspace
+
+
+def test_workspace_search_includes_closed_files_and_unsaved_tab_text(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    opened = workspace / "all.ltx"
+    unopened = workspace / "alife_test.ltx"
+    opened.write_text("[spawn]\nname = original\n", encoding="utf-8")
+    unopened.write_text("[object]\ncaption = Needle here\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(opened)
+    window._editor.setPlainText("[spawn]\ncustom = Needle in unsaved text\n")
+    window._search_input.setText("needle")
+    window.search_workspace()
+
+    assert window._search_results.count() == 2
+    labels = [window._search_results.item(i).text() for i in range(window._search_results.count())]
+    assert any("all.ltx:2" in label for label in labels)
+    assert any("alife_test.ltx:2" in label for label in labels)
+    window._tab_states[window._editor].dirty = False
+    window.close()
+    app.processEvents()
+
+
+def test_replace_all_opens_changed_files_and_save_all_writes_them(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    opened = workspace / "all.ltx"
+    unopened = workspace / "alife_test.ltx"
+    opened.write_text("[spawn]\nname = stalker\n", encoding="utf-8")
+    unopened.write_text("[object]\ncaption = stalker\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(opened)
+    window._search_input.setText("stalker")
+    window._replace_input.setText("bandit")
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes)
+
+    window.replace_all_workspace()
+
+    assert window._tabs.count() == 2
+    assert all(state.dirty for state in window._tab_states.values())
+    assert "stalker" in opened.read_text(encoding="utf-8")
+    assert "stalker" in unopened.read_text(encoding="utf-8")
+    assert window.save_all_files(workspace)
+    assert "bandit" in opened.read_text(encoding="utf-8")
+    assert "bandit" in unopened.read_text(encoding="utf-8")
+    window.close()
+    app.processEvents()
+
+
+def test_ltx_highlighting_and_go_to_line_are_available(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "sample.ltx"
+    path.write_text("[object]\nname = stalker\nposition = 0, 1, 2\n", encoding="utf-8")
+    window = MainWindow()
+    window.load_file(path)
+
+    assert window._editor in window._highlighters
+    monkeypatch.setattr(QInputDialog, "getInt", lambda *_args, **_kwargs: (3, True))
+    window.go_to_line()
+    assert window._editor.textCursor().blockNumber() == 2
+    window.close()
+    app.processEvents()

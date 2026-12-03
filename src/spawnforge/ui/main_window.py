@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import QObject, QRunnable, QSettings, QSignalBlocker, QThreadPool, Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QColor, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
     QComboBox,
     QDockWidget,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QVBoxLayout,
     QHBoxLayout,
+    QInputDialog,
     QWidget,
 )
 
@@ -67,6 +68,39 @@ class _DocumentState:
     dirty: bool = False
 
 
+class _LtxHighlighter(QSyntaxHighlighter):
+    """Lightweight visual hints for common LTX lines; does not parse semantics."""
+
+    _section_pattern = re.compile(r"^\s*\[[^\]]+\]")
+    _key_pattern = re.compile(r"^\s*[^;#\s][^=]*?(?=\s*=)")
+    _directive_pattern = re.compile(r"^\s*#[^;]*")
+
+    def __init__(self, document) -> None:
+        super().__init__(document)
+        self._section_format = QTextCharFormat()
+        self._section_format.setForeground(QColor("#66b3ff"))
+        self._section_format.setFontWeight(700)
+        self._key_format = QTextCharFormat()
+        self._key_format.setForeground(QColor("#d7ba7d"))
+        self._directive_format = QTextCharFormat()
+        self._directive_format.setForeground(QColor("#c586c0"))
+        self._comment_format = QTextCharFormat()
+        self._comment_format.setForeground(QColor("#6a9955"))
+
+    def highlightBlock(self, text: str) -> None:
+        for pattern, text_format in (
+            (self._section_pattern, self._section_format),
+            (self._key_pattern, self._key_format),
+            (self._directive_pattern, self._directive_format),
+        ):
+            match = pattern.search(text)
+            if match:
+                self.setFormat(match.start(), match.end() - match.start(), text_format)
+        comment_position = text.find(";")
+        if comment_position >= 0:
+            self.setFormat(comment_position, len(text) - comment_position, self._comment_format)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -84,6 +118,7 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._loading = False
         self._tab_states: dict[QPlainTextEdit, _DocumentState] = {}
+        self._highlighters: dict[QPlainTextEdit, _LtxHighlighter] = {}
         self._backend_settings = QSettings("SpawnForge", "SpawnForge")
         self._backend_worker: _BackendWorker | None = None
 
@@ -115,19 +150,27 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._diagnostics)
         splitter.setSizes([560, 200])
         self.setCentralWidget(splitter)
-        self._search_dock = QDockWidget("Find in open files", self)
+        self._search_dock = QDockWidget("Find in workspace", self)
         self._search_dock.setObjectName("searchDock")
         search_panel = QWidget()
         search_layout = QVBoxLayout(search_panel)
         search_row = QHBoxLayout()
         self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText("Text to find")
-        self._search_input.returnPressed.connect(self.search_open_files)
+        self._search_input.setPlaceholderText("Text to find in workspace LTX files")
+        self._search_input.returnPressed.connect(self.search_workspace)
         search_button = QPushButton("Find")
-        search_button.clicked.connect(self.search_open_files)
+        search_button.clicked.connect(self.search_workspace)
         search_row.addWidget(self._search_input)
         search_row.addWidget(search_button)
         search_layout.addLayout(search_row)
+        replace_row = QHBoxLayout()
+        self._replace_input = QLineEdit()
+        self._replace_input.setPlaceholderText("Replace with")
+        self._replace_button = QPushButton("Replace all…")
+        self._replace_button.clicked.connect(self.replace_all_workspace)
+        replace_row.addWidget(self._replace_input)
+        replace_row.addWidget(self._replace_button)
+        search_layout.addLayout(replace_row)
         self._search_results = QListWidget()
         self._search_results.itemActivated.connect(self._open_search_result)
         search_layout.addWidget(self._search_results)
@@ -155,13 +198,23 @@ class MainWindow(QMainWindow):
         save_action.triggered.connect(self.save_file)
         file_menu.addAction(save_action)
         save_as_action = QAction("Save As…", self)
-        save_as_action.setShortcut("Ctrl+Shift+S")
+        save_as_action.setShortcut("Ctrl+Alt+S")
         save_as_action.triggered.connect(self.choose_save_as)
         file_menu.addAction(save_as_action)
-        find_action = QAction("Find in open files…", self)
+        save_all_action = QAction("Save All", self)
+        save_all_action.setShortcut("Ctrl+Shift+S")
+        save_all_action.triggered.connect(self.save_all_files)
+        file_menu.addAction(save_all_action)
+        find_action = QAction("Find in workspace…", self)
         find_action.setShortcut("Ctrl+Shift+F")
         find_action.triggered.connect(self.show_search)
         file_menu.addAction(find_action)
+
+        edit_menu = self.menuBar().addMenu("Edit")
+        goto_action = QAction("Go to Line…", self)
+        goto_action.setShortcut("Ctrl+G")
+        goto_action.triggered.connect(self.go_to_line)
+        edit_menu.addAction(goto_action)
 
         profile_menu = self.menuBar().addMenu("Profiles")
         load_profile_action = QAction("Load profile JSON…", self)
@@ -210,7 +263,7 @@ class MainWindow(QMainWindow):
         except (OSError, UnicodeError) as error:
             QMessageBox.warning(self, "Could not open document", str(error))
 
-    def load_file(self, path: Path) -> None:
+    def load_file(self, path: Path, *, preserve_workspace: bool = False) -> None:
         path = path.expanduser().resolve()
         for editor, state in self._tab_states.items():
             if state.path.resolve() == path:
@@ -218,13 +271,18 @@ class MainWindow(QMainWindow):
                 return
         raw = path.read_bytes()
         text, encoding, has_bom = self._decode_file(raw)
-        if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
+        if (
+            not preserve_workspace
+            and self._workspace_dir is not None
+            and not path.resolve().is_relative_to(self._workspace_dir.resolve())
+        ):
             self._workspace_dir = None
             self._source_spawn = None
             self._refresh_workspace_browser()
         editor = QPlainTextEdit()
         editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         editor.textChanged.connect(self._on_text_changed)
+        self._highlighters[editor] = _LtxHighlighter(editor.document())
         self._tab_states[editor] = _DocumentState(path, encoding, has_bom, self._detect_newline(text), text)
         self._loading = True
         editor.setPlainText(text)
@@ -276,6 +334,7 @@ class MainWindow(QMainWindow):
             if not self._confirm_unsaved_changes():
                 return
         self._tab_states.pop(editor, None)
+        self._highlighters.pop(editor, None)
         self._tabs.removeTab(index)
         self._search_results.clear()
         editor.deleteLater()
@@ -285,25 +344,92 @@ class MainWindow(QMainWindow):
         self._search_input.setFocus()
         self._search_input.selectAll()
 
-    def search_open_files(self) -> None:
+    def _search_paths(self) -> list[Path]:
+        paths = {state.path.resolve(): state.path.resolve() for state in self._tab_states.values() if state.path.suffix.lower() == ".ltx"}
+        if self._workspace_dir is not None and self._workspace_dir.is_dir():
+            for path in self._workspace_dir.rglob("*"):
+                if path.is_file() and path.suffix.lower() == ".ltx":
+                    paths[path.resolve()] = path.resolve()
+        return sorted(paths.values(), key=lambda path: str(path).casefold())
+
+    def _workspace_label(self, path: Path) -> str:
+        if self._workspace_dir is not None:
+            try:
+                return path.relative_to(self._workspace_dir.resolve()).as_posix()
+            except ValueError:
+                pass
+        return path.name
+
+    def search_workspace(self) -> None:
         needle = self._search_input.text()
         self._search_results.clear()
         if not needle:
             return
-        for index in range(self._tabs.count()):
-            editor = self._tabs.widget(index)
-            state = self._tab_states[editor]
-            for line_number, line in enumerate(editor.toPlainText().splitlines(), start=1):
+        open_editors = {state.path.resolve(): editor for editor, state in self._tab_states.items()}
+        errors = 0
+        for path in self._search_paths():
+            editor = open_editors.get(path)
+            try:
+                text = editor.toPlainText() if editor is not None else self._decode_file(path.read_bytes())[0]
+            except (OSError, UnicodeError):
+                errors += 1
+                continue
+            for line_number, line in enumerate(text.splitlines(), start=1):
                 if needle.casefold() in line.casefold():
-                    result = QListWidgetItem(f"{state.path.name}:{line_number}: {line.strip()}")
-                    result.setData(Qt.ItemDataRole.UserRole, (editor, line_number))
+                    result = QListWidgetItem(f"{self._workspace_label(path)}:{line_number}: {line.strip()}")
+                    result.setData(Qt.ItemDataRole.UserRole, (str(path), line_number))
                     self._search_results.addItem(result)
         self._search_dock.show()
-        self.statusBar().showMessage(f"Found {self._search_results.count()} match(es) in open files")
+        suffix = f"; skipped {errors} unreadable file(s)" if errors else ""
+        self.statusBar().showMessage(f"Found {self._search_results.count()} match(es) in LTX files{suffix}")
+
+    def replace_all_workspace(self) -> None:
+        needle = self._search_input.text()
+        replacement = self._replace_input.text()
+        if not needle:
+            QMessageBox.information(self, "Find and replace", "Enter text to find first.")
+            return
+        open_editors = {state.path.resolve(): editor for editor, state in self._tab_states.items()}
+        replacements: list[tuple[Path, str, int]] = []
+        for path in self._search_paths():
+            editor = open_editors.get(path)
+            try:
+                text = editor.toPlainText() if editor is not None else self._decode_file(path.read_bytes())[0]
+            except (OSError, UnicodeError):
+                continue
+            updated, count = re.subn(re.escape(needle), lambda _match: replacement, text, flags=re.IGNORECASE)
+            if count:
+                replacements.append((path, updated, count))
+        total = sum(count for _path, _updated, count in replacements)
+        if not total:
+            self.statusBar().showMessage("No matches to replace")
+            return
+        files = "\n".join(self._workspace_label(path) for path, _updated, _count in replacements[:12])
+        if len(replacements) > 12:
+            files += f"\n…and {len(replacements) - 12} more file(s)"
+        answer = QMessageBox.question(
+            self,
+            "Replace in workspace?",
+            f"Replace {total} occurrence(s) in {len(replacements)} file(s)?\n\n{files}\n\n"
+            "Changed files will be opened and left unsaved; review them before compiling.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        for path, updated, _count in replacements:
+            self.load_file(path, preserve_workspace=True)
+            if self._editor is not None:
+                self._editor.setPlainText(updated)
+        self.search_workspace()
+        self.statusBar().showMessage(f"Replaced {total} occurrence(s) in {len(replacements)} file(s); save before compiling")
 
     def _open_search_result(self, item: QListWidgetItem) -> None:
-        editor, line_number = item.data(Qt.ItemDataRole.UserRole)
-        self._tabs.setCurrentWidget(editor)
+        filename, line_number = item.data(Qt.ItemDataRole.UserRole)
+        self.load_file(Path(filename), preserve_workspace=True)
+        editor = self._editor
+        if editor is None:
+            return
         cursor = editor.textCursor()
         cursor.movePosition(cursor.MoveOperation.Start)
         for _ in range(line_number - 1):
@@ -352,6 +478,41 @@ class MainWindow(QMainWindow):
         if self._path is None:
             return self.choose_save_as()
         return self.save_file_as(self._path)
+
+    def save_all_files(self, root: Path | None = None) -> bool:
+        saved = 0
+        for editor, state in list(self._tab_states.items()):
+            if not state.dirty:
+                continue
+            if root is not None and not state.path.resolve().is_relative_to(root.resolve()):
+                continue
+            self._tabs.setCurrentWidget(editor)
+            if not self.save_file_as(state.path):
+                return False
+            saved += 1
+        self.statusBar().showMessage(f"Saved {saved} changed file(s)")
+        return True
+
+    def go_to_line(self) -> None:
+        editor = self._editor
+        if editor is None:
+            return
+        line, accepted = QInputDialog.getInt(
+            self,
+            "Go to Line",
+            "Line number:",
+            editor.textCursor().blockNumber() + 1,
+            1,
+            editor.blockCount(),
+        )
+        if not accepted:
+            return
+        block = editor.document().findBlockByNumber(line - 1)
+        cursor = editor.textCursor()
+        cursor.setPosition(block.position())
+        editor.setTextCursor(cursor)
+        editor.centerCursor()
+        editor.setFocus()
 
     def choose_save_as(self) -> bool:
         suggested = str(self._path) if self._path else "spawn.ltx"
@@ -668,14 +829,26 @@ class MainWindow(QMainWindow):
         QThreadPool.globalInstance().start(worker)
 
     def _confirm_workspace_changes(self, root: Path) -> bool:
-        for index in range(self._tabs.count()):
-            editor = self._tabs.widget(index)
-            state = self._tab_states[editor]
-            if state.dirty and state.path.resolve().is_relative_to(root):
-                self._tabs.setCurrentWidget(editor)
-                if not self._confirm_unsaved_changes():
-                    return False
-        return True
+        dirty = [
+            state.path
+            for state in self._tab_states.values()
+            if state.dirty and state.path.resolve().is_relative_to(root.resolve())
+        ]
+        if not dirty:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Save workspace changes")
+        box.setText(f"Save {len(dirty)} changed file(s) before compiling?")
+        box.setInformativeText("Compilation uses the files on disk. Save the changed tabs first to include your edits.")
+        box.setDetailedText("\n".join(str(path) for path in dirty))
+        save_button = box.addButton("Save all", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not save_button:
+            return False
+        return self.save_all_files(root)
 
     @staticmethod
     def _suggested_compile_output(source_dir: Path, level_spawn: bool) -> Path:
@@ -694,10 +867,21 @@ class MainWindow(QMainWindow):
             self.load_file(result.entry_file)
             self._workspace_dir = result.root
             self._refresh_workspace_browser()
-            QMessageBox.information(self, "Spawn unpacked", f"Workspace created at:\n{result.root}")
+            self._show_backend_success("Spawn unpacked", f"Workspace created at:\n{result.root}", result.report)
         elif operation == "compile" and isinstance(result, CompiledSpawn):
             self.statusBar().showMessage(f"Compiled spawn saved to {result.path}")
-            QMessageBox.information(self, "Spawn compiled", f"Compiled spawn saved to:\n{result.path}")
+            self._show_backend_success("Spawn compiled", f"Compiled spawn saved to:\n{result.path}", result.report)
+
+    def _show_backend_success(self, title: str, message: str, report) -> None:
+        details = []
+        if report.stdout.strip():
+            details.append(f"ACDC output:\n{report.stdout.strip()}")
+        if report.stderr.strip():
+            details.append(f"ACDC messages:\n{report.stderr.strip()}")
+        box = QMessageBox(QMessageBox.Icon.Information, title, message, QMessageBox.StandardButton.Ok, self)
+        if details:
+            box.setDetailedText("\n\n".join(details))
+        box.exec()
 
     def _backend_operation_failed(self, payload: object) -> None:
         operation, error, _context = payload
