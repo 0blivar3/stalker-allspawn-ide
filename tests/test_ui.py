@@ -168,3 +168,15 @@ def test_compile_guard_checks_unsaved_files_in_inactive_workspace_tabs(tmp_path)
     window._tab_states[first_editor].dirty = False
     window.close()
     app.processEvents()
+
+
+def test_compile_output_suggestion_is_next_to_not_inside_workspace(tmp_path):
+    workspace = tmp_path / "all_unpacked"
+    workspace.mkdir()
+
+    suggested = MainWindow._suggested_compile_output(workspace, level_spawn=False)
+    level_suggested = MainWindow._suggested_compile_output(workspace, level_spawn=True)
+
+    assert suggested == tmp_path / "all_roundtrip.spawn"
+    assert level_suggested == tmp_path / "level_roundtrip.spawn"
+    assert suggested.parent != workspace

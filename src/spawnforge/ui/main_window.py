@@ -626,7 +626,7 @@ class MainWindow(QMainWindow):
         level_spawn = (source_dir / "level_spawn.ltx").is_file() and not (source_dir / "all.ltx").exists()
         if not self._confirm_workspace_changes(source_dir):
             return
-        suggested = str(source_dir / ("level.spawn.new" if level_spawn else "all.spawn.new"))
+        suggested = str(self._suggested_compile_output(source_dir, level_spawn))
         filename, _ = QFileDialog.getSaveFileName(self, "Choose compiled spawn output", suggested, "Spawn files (*.spawn);;All files (*)")
         if not filename:
             return
@@ -676,6 +676,11 @@ class MainWindow(QMainWindow):
                 if not self._confirm_unsaved_changes():
                     return False
         return True
+
+    @staticmethod
+    def _suggested_compile_output(source_dir: Path, level_spawn: bool) -> Path:
+        filename = "level_roundtrip.spawn" if level_spawn else "all_roundtrip.spawn"
+        return source_dir.parent / filename
 
     def _backend_operation_succeeded(self, payload: object) -> None:
         operation, result, context = payload
