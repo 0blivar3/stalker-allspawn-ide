@@ -2,6 +2,7 @@
 
 import codecs
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 import re
 
@@ -12,13 +13,21 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QPlainTextEdit,
     QSplitter,
+    QTabWidget,
     QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
+    QVBoxLayout,
+    QHBoxLayout,
+    QWidget,
 )
 
 from spawnforge.adapters import BUILTIN_ADAPTERS
@@ -48,6 +57,16 @@ class _BackendWorker(QRunnable):
             self.signals.failed.emit((self.operation, error, self.context))
 
 
+@dataclass
+class _DocumentState:
+    path: Path
+    encoding: str
+    has_utf8_bom: bool
+    newline: str
+    original_text: str
+    dirty: bool = False
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -64,6 +83,7 @@ class MainWindow(QMainWindow):
         self._original_text = ""
         self._dirty = False
         self._loading = False
+        self._tab_states: dict[QPlainTextEdit, _DocumentState] = {}
         self._backend_settings = QSettings("SpawnForge", "SpawnForge")
         self._backend_worker: _BackendWorker | None = None
 
@@ -77,12 +97,13 @@ class MainWindow(QMainWindow):
         self._workspace_dock.setWidget(self._workspace_tree)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self._workspace_dock)
         self._workspace_dock.hide()
-        self._editor = QPlainTextEdit()
-        self._editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self._editor.textChanged.connect(self._on_text_changed)
+        self._tabs = QTabWidget()
+        self._tabs.setTabsClosable(True)
+        self._tabs.tabCloseRequested.connect(self._close_tab)
+        self._tabs.currentChanged.connect(self._on_tab_changed)
         document_splitter = QSplitter(Qt.Orientation.Horizontal)
         document_splitter.addWidget(self._tree)
-        document_splitter.addWidget(self._editor)
+        document_splitter.addWidget(self._tabs)
         document_splitter.setSizes([280, 820])
 
         self._diagnostics = QTreeWidget()
@@ -94,6 +115,25 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._diagnostics)
         splitter.setSizes([560, 200])
         self.setCentralWidget(splitter)
+        self._search_dock = QDockWidget("Find in open files", self)
+        self._search_dock.setObjectName("searchDock")
+        search_panel = QWidget()
+        search_layout = QVBoxLayout(search_panel)
+        search_row = QHBoxLayout()
+        self._search_input = QLineEdit()
+        self._search_input.setPlaceholderText("Text to find")
+        self._search_input.returnPressed.connect(self.search_open_files)
+        search_button = QPushButton("Find")
+        search_button.clicked.connect(self.search_open_files)
+        search_row.addWidget(self._search_input)
+        search_row.addWidget(search_button)
+        search_layout.addLayout(search_row)
+        self._search_results = QListWidget()
+        self._search_results.itemActivated.connect(self._open_search_result)
+        search_layout.addWidget(self._search_results)
+        self._search_dock.setWidget(search_panel)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._search_dock)
+        self._search_dock.hide()
         self.statusBar().showMessage("Open a text/LTX file or configure Universal ACDC to unpack a binary spawn.")
 
         toolbar = QToolBar("Project profile", self)
@@ -118,6 +158,10 @@ class MainWindow(QMainWindow):
         save_as_action.setShortcut("Ctrl+Shift+S")
         save_as_action.triggered.connect(self.choose_save_as)
         file_menu.addAction(save_as_action)
+        find_action = QAction("Find in open files…", self)
+        find_action.setShortcut("Ctrl+Shift+F")
+        find_action.triggered.connect(self.show_search)
+        file_menu.addAction(find_action)
 
         profile_menu = self.menuBar().addMenu("Profiles")
         load_profile_action = QAction("Load profile JSON…", self)
@@ -139,6 +183,11 @@ class MainWindow(QMainWindow):
         backend_menu.addAction(compile_action)
         self._update_window_title()
 
+    @property
+    def _editor(self) -> QPlainTextEdit | None:
+        widget = self._tabs.currentWidget()
+        return widget if isinstance(widget, QPlainTextEdit) else None
+
     def _decode_file(self, data: bytes) -> tuple[str, str, bool]:
         has_bom = data.startswith(codecs.BOM_UTF8)
         try:
@@ -156,43 +205,131 @@ class MainWindow(QMainWindow):
         filename, _ = QFileDialog.getOpenFileName(self, "Open spawn text", "", "Text/LTX files (*.ltx *.txt);;All files (*)")
         if not filename:
             return
-        path = Path(filename)
-        if self._path == path and self._dirty:
-            return
-        if self._dirty and not self._confirm_unsaved_changes():
-            return
         try:
-            self.load_file(path)
+            self.load_file(Path(filename))
         except (OSError, UnicodeError) as error:
             QMessageBox.warning(self, "Could not open document", str(error))
 
     def load_file(self, path: Path) -> None:
+        path = path.expanduser().resolve()
+        for editor, state in self._tab_states.items():
+            if state.path.resolve() == path:
+                self._tabs.setCurrentWidget(editor)
+                return
         raw = path.read_bytes()
         text, encoding, has_bom = self._decode_file(raw)
-        self._path = path
         if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
             self._workspace_dir = None
             self._source_spawn = None
             self._refresh_workspace_browser()
+        editor = QPlainTextEdit()
+        editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        editor.textChanged.connect(self._on_text_changed)
+        self._tab_states[editor] = _DocumentState(path, encoding, has_bom, self._detect_newline(text), text)
+        self._loading = True
+        editor.setPlainText(text)
+        self._loading = False
+        self._tabs.addTab(editor, path.name)
+        self._tabs.setCurrentWidget(editor)
+        self._path = path
         self._encoding = encoding
         self._has_utf8_bom = has_bom
         self._newline = self._detect_newline(text)
-        self._loading = True
-        self._editor.setPlainText(text)
-        self._loading = False
-        self._original_text = self._editor.toPlainText()
+        self._original_text = text
         self._dirty = False
-        self._editor.document().setModified(False)
-        self._document = parse_ltx(self._editor.toPlainText())
+        editor.document().setModified(False)
+        self._document = parse_ltx(text)
         self._refresh_document_tree()
         self._refresh_diagnostics()
         self._update_window_title()
 
+    def _on_tab_changed(self, index: int) -> None:
+        if index < 0:
+            self._path = None
+            self._document = None
+            self._dirty = False
+            self._tree.clear()
+            self._diagnostics.clear()
+            self._update_window_title()
+            return
+        editor = self._editor
+        state = self._tab_states.get(editor)
+        if state is None or editor is None:
+            return
+        self._path = state.path
+        self._encoding = state.encoding
+        self._has_utf8_bom = state.has_utf8_bom
+        self._newline = state.newline
+        self._original_text = state.original_text
+        self._dirty = state.dirty
+        self._document = parse_ltx(editor.toPlainText())
+        self._refresh_document_tree()
+        self._refresh_diagnostics()
+        self._select_workspace_file()
+        self._update_window_title()
+
+    def _close_tab(self, index: int) -> None:
+        editor = self._tabs.widget(index)
+        state = self._tab_states.get(editor)
+        if state and state.dirty:
+            self._tabs.setCurrentIndex(index)
+            if not self._confirm_unsaved_changes():
+                return
+        self._tab_states.pop(editor, None)
+        self._tabs.removeTab(index)
+        self._search_results.clear()
+        editor.deleteLater()
+
+    def show_search(self) -> None:
+        self._search_dock.show()
+        self._search_input.setFocus()
+        self._search_input.selectAll()
+
+    def search_open_files(self) -> None:
+        needle = self._search_input.text()
+        self._search_results.clear()
+        if not needle:
+            return
+        for index in range(self._tabs.count()):
+            editor = self._tabs.widget(index)
+            state = self._tab_states[editor]
+            for line_number, line in enumerate(editor.toPlainText().splitlines(), start=1):
+                if needle.casefold() in line.casefold():
+                    result = QListWidgetItem(f"{state.path.name}:{line_number}: {line.strip()}")
+                    result.setData(Qt.ItemDataRole.UserRole, (editor, line_number))
+                    self._search_results.addItem(result)
+        self._search_dock.show()
+        self.statusBar().showMessage(f"Found {self._search_results.count()} match(es) in open files")
+
+    def _open_search_result(self, item: QListWidgetItem) -> None:
+        editor, line_number = item.data(Qt.ItemDataRole.UserRole)
+        self._tabs.setCurrentWidget(editor)
+        cursor = editor.textCursor()
+        cursor.movePosition(cursor.MoveOperation.Start)
+        for _ in range(line_number - 1):
+            cursor.movePosition(cursor.MoveOperation.Down)
+        editor.setTextCursor(cursor)
+        editor.setFocus()
+
     def _on_text_changed(self) -> None:
         if self._loading:
             return
-        current_text = self._editor.toPlainText()
-        self._dirty = current_text != self._original_text
+        editor = self.sender()
+        if not isinstance(editor, QPlainTextEdit):
+            editor = self._editor
+        if editor is None:
+            return
+        current_text = editor.toPlainText()
+        state = self._tab_states.get(editor)
+        if state is not None:
+            state.dirty = current_text != state.original_text
+            index = self._tabs.indexOf(editor)
+            self._tabs.setTabText(index, f"{state.path.name}{' *' if state.dirty else ''}")
+            if editor is not self._editor:
+                return
+            self._dirty = state.dirty
+        else:
+            self._dirty = current_text != self._original_text
         self._document = parse_ltx(current_text)
         self._refresh_document_tree()
         self._refresh_diagnostics()
@@ -224,6 +361,7 @@ class MainWindow(QMainWindow):
         return self.save_file_as(Path(filename))
 
     def save_file_as(self, path: Path) -> bool:
+        path = path.expanduser().resolve()
         text = self._editor.toPlainText()
         try:
             encoded_text = text.replace("\n", self._newline).encode(self._encoding)
@@ -234,11 +372,21 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Could not save document", str(error))
             return False
         self._path = path
+        editor = self._editor
+        state = self._tab_states.get(editor)
+        if state is not None:
+            state.path = path
+            state.original_text = text
+            state.dirty = False
+            state.encoding = self._encoding
+            state.has_utf8_bom = self._has_utf8_bom
+            state.newline = self._newline
+            self._tabs.setTabText(self._tabs.currentIndex(), path.name)
         if self._workspace_dir is not None and not path.resolve().is_relative_to(self._workspace_dir.resolve()):
             self._workspace_dir = None
             self._source_spawn = None
             self._refresh_workspace_browser()
-        self._original_text = self._editor.toPlainText()
+        self._original_text = text
         self._dirty = False
         self._editor.document().setModified(False)
         self._update_window_title()
@@ -264,11 +412,18 @@ class MainWindow(QMainWindow):
         self._workspace_dock.setWindowTitle(f"ACDC Workspace — {len(paths)} LTX files")
         self._workspace_dock.show()
 
+    def _select_workspace_file(self) -> None:
+        if self._path is None:
+            return
+        for index in range(self._workspace_tree.topLevelItemCount()):
+            item = self._workspace_tree.topLevelItem(index)
+            if Path(item.data(0, Qt.ItemDataRole.UserRole)).resolve() == self._path.resolve():
+                self._workspace_tree.setCurrentItem(item)
+                return
+
     def _open_workspace_item(self, item: QTreeWidgetItem, _column: int) -> None:
         filename = item.data(0, Qt.ItemDataRole.UserRole)
         if not filename:
-            return
-        if self._dirty and not self._confirm_unsaved_changes():
             return
         try:
             self.load_file(Path(filename))
@@ -291,10 +446,14 @@ class MainWindow(QMainWindow):
         if self._backend_worker is not None:
             QMessageBox.information(self, "Universal ACDC is running", "Wait for the current conversion to finish before closing SpawnForge.")
             event.ignore()
-        elif not self._dirty or self._confirm_unsaved_changes():
-            event.accept()
         else:
-            event.ignore()
+            dirty_indices = [index for index in range(self._tabs.count()) if self._tab_states[self._tabs.widget(index)].dirty]
+            for index in dirty_indices:
+                self._tabs.setCurrentIndex(index)
+                if not self._confirm_unsaved_changes():
+                    event.ignore()
+                    return
+            event.accept()
 
     def _update_window_title(self) -> None:
         document_name = self._path.name if self._path else "Untitled"
@@ -465,9 +624,8 @@ class MainWindow(QMainWindow):
             return
         source_dir = Path(folder).resolve()
         level_spawn = (source_dir / "level_spawn.ltx").is_file() and not (source_dir / "all.ltx").exists()
-        if self._dirty and self._path and self._path.resolve().is_relative_to(source_dir):
-            if not self._confirm_unsaved_changes():
-                return
+        if not self._confirm_workspace_changes(source_dir):
+            return
         suggested = str(source_dir / ("level.spawn.new" if level_spawn else "all.spawn.new"))
         filename, _ = QFileDialog.getSaveFileName(self, "Choose compiled spawn output", suggested, "Spawn files (*.spawn);;All files (*)")
         if not filename:
@@ -504,14 +662,26 @@ class MainWindow(QMainWindow):
         worker.signals.succeeded.connect(self._backend_operation_succeeded)
         worker.signals.failed.connect(self._backend_operation_failed)
         self._backend_worker = worker
-        self._editor.setReadOnly(True)
+        if self._editor is not None:
+            self._editor.setReadOnly(True)
         self.statusBar().showMessage(f"Universal ACDC is running: {operation}…")
         QThreadPool.globalInstance().start(worker)
+
+    def _confirm_workspace_changes(self, root: Path) -> bool:
+        for index in range(self._tabs.count()):
+            editor = self._tabs.widget(index)
+            state = self._tab_states[editor]
+            if state.dirty and state.path.resolve().is_relative_to(root):
+                self._tabs.setCurrentWidget(editor)
+                if not self._confirm_unsaved_changes():
+                    return False
+        return True
 
     def _backend_operation_succeeded(self, payload: object) -> None:
         operation, result, context = payload
         self._backend_worker = None
-        self._editor.setReadOnly(False)
+        if self._editor is not None:
+            self._editor.setReadOnly(False)
         if operation == "unpack" and isinstance(result, SpawnWorkspace):
             output_dir, source_spawn = context
             self._workspace_dir = result.root
@@ -527,6 +697,7 @@ class MainWindow(QMainWindow):
     def _backend_operation_failed(self, payload: object) -> None:
         operation, error, _context = payload
         self._backend_worker = None
-        self._editor.setReadOnly(False)
+        if self._editor is not None:
+            self._editor.setReadOnly(False)
         self.statusBar().showMessage(f"Universal ACDC {operation} failed")
         QMessageBox.critical(self, "Universal ACDC failed", str(error))

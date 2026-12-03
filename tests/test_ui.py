@@ -106,3 +106,65 @@ def test_workspace_browser_opens_ltx_and_keeps_workspace_for_compilation(tmp_pat
     assert window._workspace_dir == workspace
     window.close()
     app.processEvents()
+
+
+def test_tabs_keep_unsaved_documents_separate_and_search_jumps_to_match(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    first = tmp_path / "all.ltx"
+    second = tmp_path / "alife_test.ltx"
+    first.write_text("[spawn]\nname = original\n", encoding="utf-8")
+    second.write_text("[object]\nname = stalker\nposition = 0, 1, 2\n", encoding="utf-8")
+
+    window = MainWindow()
+    window.load_file(first)
+    first_editor = window._editor
+    first_editor.setPlainText("[spawn]\nname = edited\n")
+    window.load_file(second)
+    second_editor = window._editor
+
+    assert window._tabs.count() == 2
+    assert window._tab_states[first_editor].dirty
+    assert not window._tab_states[second_editor].dirty
+    window._tabs.setCurrentWidget(first_editor)
+    assert window._editor.toPlainText() == "[spawn]\nname = edited\n"
+
+    window._search_input.setText("position = 0")
+    window.search_open_files()
+    assert window._search_results.count() == 1
+    result = window._search_results.item(0)
+    window._open_search_result(result)
+    assert window._tabs.currentWidget() is second_editor
+    assert second_editor.textCursor().blockNumber() == 2
+
+    window._confirm_unsaved_changes = lambda: True
+    window.close()
+    app.processEvents()
+
+
+def test_compile_guard_checks_unsaved_files_in_inactive_workspace_tabs(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    first = workspace / "all.ltx"
+    second = workspace / "alife_test.ltx"
+    first.write_text("[spawn]\n", encoding="utf-8")
+    second.write_text("[object]\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(first)
+    first_editor = window._editor
+    first_editor.setPlainText("[spawn]\nname = edited\n")
+    window.load_file(second)
+    assert window._editor is not first_editor
+    assert window._dirty is False
+
+    prompts = []
+    window._confirm_unsaved_changes = lambda: prompts.append(window._path) or False
+    assert not window._confirm_workspace_changes(workspace)
+    assert prompts == [first.resolve()]
+    assert window._tabs.currentWidget() is first_editor
+
+    window._tab_states[first_editor].dirty = False
+    window.close()
+    app.processEvents()
