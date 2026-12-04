@@ -1,6 +1,12 @@
 from spawnforge.core.ltx import parse_ltx
 from spawnforge.core.model import objects_from_document
-from spawnforge.core.validation import FieldRule, ObjectSchema, validate_document, validate_workspace_references
+from spawnforge.core.validation import (
+    FieldRule,
+    ObjectSchema,
+    validate_document,
+    validate_workspace_ids,
+    validate_workspace_references,
+)
 
 
 def test_interchange_model_keeps_unknown_and_duplicate_properties():
@@ -44,3 +50,16 @@ def test_workspace_reference_validation_uses_only_configured_fields():
     assert len(issues) == 1
     assert issues[0].code == "missing-reference"
     assert "b.ltx" in issues[0].message
+
+
+def test_workspace_id_validation_reports_each_duplicate_location():
+    documents = [
+        ("all.ltx", parse_ltx("[first]\nid = 007 ; comment\n")),
+        ("level.ltx", parse_ltx("[second]\nid = 7\n[third]\nid = custom\n")),
+    ]
+
+    issues = validate_workspace_ids(documents)
+    assert len(issues) == 2
+    assert {issue.file_path for issue in issues} == {"all.ltx", "level.ltx"}
+    assert all(issue.code == "duplicate-workspace-id" for issue in issues)
+    assert {issue.line for issue in issues} == {2}

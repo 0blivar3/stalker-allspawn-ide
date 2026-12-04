@@ -2,6 +2,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from spawnforge.ui.main_window import MainWindow
@@ -407,5 +408,34 @@ def test_profile_reference_warning_can_jump_to_source_file(tmp_path):
     window._select_diagnostic_section(issue, 0)
     assert window._path == target.resolve()
     assert window._editor.textCursor().blockNumber() == 2
+    window.close()
+    app.processEvents()
+
+
+def test_duplicate_workspace_ids_warn_and_jump_to_other_file(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    entry = workspace / "all.ltx"
+    duplicate = workspace / "alife_test.ltx"
+    entry.write_text("[target]\nid = 700\n", encoding="utf-8")
+    duplicate.write_text("[object]\nid = 700\n", encoding="utf-8")
+
+    window = MainWindow()
+    window._workspace_dir = workspace
+    window.load_file(entry)
+    # The diagnostic model stores its navigation target as a path/section/line tuple.
+    issues = [
+        window._diagnostics.topLevelItem(i)
+        for i in range(window._diagnostics.topLevelItemCount())
+        if isinstance(window._diagnostics.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole), tuple)
+        and window._diagnostics.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)[1] == str(duplicate.resolve())
+    ]
+    assert len(issues) == 1
+    assert "700" in issues[0].text(2)
+
+    window._select_diagnostic_section(issues[0], 0)
+    assert window._path == duplicate.resolve()
+    assert window._editor.textCursor().blockNumber() == 1
     window.close()
     app.processEvents()

@@ -44,7 +44,7 @@ from spawnforge.backends.universal_acdc import BackendError, CompiledSpawn, Spaw
 from spawnforge.core.ltx import max_numeric_id, parse_ltx
 from spawnforge.core.project_tools import SectionRow, backup_workspace, compare_workspaces, section_rows
 from spawnforge.core.profiles import built_in_profiles
-from spawnforge.core.validation import ObjectSchema, validate_document, validate_workspace_references
+from spawnforge.core.validation import ObjectSchema, validate_document, validate_workspace_ids, validate_workspace_references
 
 
 class _BackendSignals(QObject):
@@ -233,7 +233,7 @@ class MainWindow(QMainWindow):
         self._id_summary = QLabel("Max ID: —")
         self._id_summary.setToolTip(
             "Greatest decimal id = N found in the current LTX document or workspace. "
-            "The suggested next ID is max + 1; duplicates are not checked."
+            "The suggested next ID is max + 1. Duplicate IDs appear in Diagnostics."
         )
         toolbar.addSeparator()
         toolbar.addWidget(self._id_summary)
@@ -1087,21 +1087,25 @@ class MainWindow(QMainWindow):
             return
         schema = self._selected_schema()
         issues = list(validate_document(self._document, schema))
+        if self._workspace_dir is not None and self._workspace_dir.is_dir():
+            reference_documents = [
+                (str(path), parse_ltx(text))
+                for path, text in self._workspace_texts(self._workspace_dir, read_disk=False).items()
+            ]
+        else:
+            reference_documents = [(str(self._path) if self._path else "current file", self._document)]
+        if schema.identity_field and schema.identity_field.casefold() == "id":
+            issues = [issue for issue in issues if issue.code != "duplicate-identity"]
+        issues.extend(validate_workspace_ids(reference_documents))
         if schema.identity_field and schema.reference_fields:
-            if self._workspace_dir is not None and self._workspace_dir.is_dir():
-                reference_documents = [
-                    (str(path), parse_ltx(text))
-                    for path, text in self._workspace_texts(self._workspace_dir, read_disk=False).items()
-                ]
-            else:
-                reference_documents = [(self._path.name if self._path else "current file", self._document)]
             issues.extend(validate_workspace_references(reference_documents, schema))
         self._diagnostics.clear()
         if not issues:
             self._diagnostics.addTopLevelItem(QTreeWidgetItem(["OK", "—", "No structural issues found for this profile."]))
         for issue in issues:
             severity = "Error" if issue.severity == "error" else "Warning"
-            location = f"Line {issue.line} · [{issue.section}]" if issue.section else f"Line {issue.line}"
+            file_prefix = f"{self._workspace_label(Path(issue.file_path))} · " if issue.file_path else ""
+            location = f"{file_prefix}Line {issue.line} · [{issue.section}]" if issue.section else f"{file_prefix}Line {issue.line}"
             item = QTreeWidgetItem([severity, location, issue.message])
             item.setData(
                 0,

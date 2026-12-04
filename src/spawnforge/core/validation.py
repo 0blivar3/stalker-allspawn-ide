@@ -144,3 +144,37 @@ def validate_workspace_references(
                         path,
                     ))
     return tuple(issues)
+
+
+def validate_workspace_ids(
+    documents: Iterable[tuple[str, SpawnDocument]],
+) -> tuple[ValidationIssue, ...]:
+    """Warn at every occurrence of a repeated decimal ``id = N`` across documents."""
+    occurrences: dict[str, list[tuple[str, str, int]]] = {}
+    for path, document in documents:
+        for obj in objects_from_document(document):
+            for prop in obj.properties:
+                if prop.key.casefold() != "id":
+                    continue
+                value = prop.value.partition(";")[0].strip()
+                if value.isdecimal():
+                    normalized = str(int(value, 10))
+                    occurrences.setdefault(normalized, []).append((path, obj.section_name, prop.line))
+                break
+
+    issues: list[ValidationIssue] = []
+    for object_id, locations in occurrences.items():
+        if len(locations) < 2:
+            continue
+        for path, section, line in locations:
+            others = [item for item in locations if item != (path, section, line)]
+            details = ", ".join(f"{other_path}:{other_line} [{other_section}]" for other_path, other_section, other_line in others)
+            issues.append(ValidationIssue(
+                "warning",
+                "duplicate-workspace-id",
+                f"ID '{object_id}' is also used at {details}.",
+                section,
+                line,
+                path,
+            ))
+    return tuple(issues)
