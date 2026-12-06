@@ -59,6 +59,8 @@ def test_edit_and_save_preserves_unknown_lines_bom_and_crlf(tmp_path):
 
     window._editor.setPlainText("[object]\nname = bandit\nfuture_field = keep this\n")
     assert window._dirty
+    assert window._editor_refresh_timer.isActive()
+    window._refresh_editor_views()
     assert window._tree.topLevelItem(0).childCount() == 2
     assert window.save_file()
 
@@ -272,6 +274,8 @@ def test_id_summary_uses_closed_workspace_files_and_unsaved_edits(tmp_path):
     assert window._id_summary.text() == "Max ID: 260 · next: 261"
 
     window._editor.setPlainText("[object]\nid = 300\n")
+    assert window._editor_refresh_timer.isActive()
+    window._refresh_editor_views()
     assert window._id_summary.text() == "Max ID: 300 · next: 301"
     window._tab_states[window._editor].dirty = False
     window.close()

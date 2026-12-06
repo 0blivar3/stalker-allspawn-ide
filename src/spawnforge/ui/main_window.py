@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 
-from PySide6.QtCore import QObject, QRunnable, QSettings, QSignalBlocker, QThreadPool, Qt, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, QSignalBlocker, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -142,6 +142,10 @@ class MainWindow(QMainWindow):
         self._bookmarks: list[tuple[Path, int]] = []
         self._backend_settings = QSettings("SpawnForge", "SpawnForge")
         self._backend_worker: _BackendWorker | None = None
+        self._editor_refresh_timer = QTimer(self)
+        self._editor_refresh_timer.setSingleShot(True)
+        self._editor_refresh_timer.setInterval(300)
+        self._editor_refresh_timer.timeout.connect(self._refresh_editor_views)
 
         self._tree = QTreeWidget()
         self._tree.setHeaderLabels(["Sections and fields"])
@@ -386,6 +390,7 @@ class MainWindow(QMainWindow):
         self._update_window_title()
 
     def _on_tab_changed(self, index: int) -> None:
+        self._editor_refresh_timer.stop()
         if index < 0:
             self._path = None
             self._document = None
@@ -533,7 +538,18 @@ class MainWindow(QMainWindow):
             self._dirty = state.dirty
         else:
             self._dirty = current_text != self._original_text
-        self._document = parse_ltx(current_text)
+        # Keep typing responsive: parsing, rebuilding the section tree, rescanning
+        # workspace diagnostics and refreshing the object table happen after a
+        # short pause rather than once for every keystroke.
+        self._editor_refresh_timer.start()
+        self._update_window_title()
+
+    def _refresh_editor_views(self) -> None:
+        self._editor_refresh_timer.stop()
+        editor = self._editor
+        if editor is None:
+            return
+        self._document = parse_ltx(editor.toPlainText())
         self._refresh_document_tree()
         self._refresh_diagnostics()
         self._refresh_id_summary()
