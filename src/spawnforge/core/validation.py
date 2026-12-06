@@ -5,7 +5,7 @@ import math
 from typing import Iterable, Literal
 
 from .model import SpawnObject, objects_from_document
-from .ltx import SpawnDocument
+from .ltx import SpawnDocument, UNASSIGNED_OBJECT_ID
 
 ValueKind = Literal["text", "integer", "number", "vector3"]
 
@@ -158,7 +158,10 @@ def validate_workspace_ids(
                     continue
                 value = prop.value.partition(";")[0].strip()
                 if value.isdecimal():
-                    normalized = str(int(value, 10))
+                    numeric_value = int(value, 10)
+                    if numeric_value == UNASSIGNED_OBJECT_ID:
+                        break
+                    normalized = str(numeric_value)
                     occurrences.setdefault(normalized, []).append((path, obj.section_name, prop.line))
                 break
 

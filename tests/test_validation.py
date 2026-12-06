@@ -1,4 +1,4 @@
-from spawnforge.core.ltx import parse_ltx
+from spawnforge.core.ltx import max_numeric_id, parse_ltx
 from spawnforge.core.model import objects_from_document
 from spawnforge.core.validation import (
     FieldRule,
@@ -64,3 +64,10 @@ def test_workspace_id_validation_reports_each_duplicate_location():
     assert all(issue.code == "duplicate-workspace-id" for issue in issues)
     assert {issue.line for issue in issues} == {2}
     assert all("is repeated at 2 locations" in issue.message for issue in issues)
+
+
+def test_unassigned_all_spawn_id_is_ignored_for_duplicates_and_maximum():
+    document = parse_ltx("[first]\nid = 65535\n[second]\nid = 65535\n[real]\nid = 42000\n")
+
+    assert validate_workspace_ids([("all.ltx", document)]) == ()
+    assert max_numeric_id(document) == 42000

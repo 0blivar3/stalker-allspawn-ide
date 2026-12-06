@@ -9,6 +9,7 @@ import re
 
 _SECTION = re.compile(r"^\s*\[([^\]]+)\]")
 _KEY = re.compile(r"^\s*([^=;]+?)\s*=\s*(.*?)\s*$")
+UNASSIGNED_OBJECT_ID = 65535
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,9 @@ def max_numeric_id(document: SpawnDocument) -> int | None:
                 continue
             match = re.fullmatch(r"\s*(\d+)\s*(?:;.*)?", entry.value)
             if match:
-                values.append(int(match.group(1)))
+                value = int(match.group(1))
+                if value != UNASSIGNED_OBJECT_ID:
+                    values.append(value)
     return max(values, default=None)
 
 
