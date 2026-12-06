@@ -167,12 +167,10 @@ def validate_workspace_ids(
         if len(locations) < 2:
             continue
         for path, section, line in locations:
-            others = [item for item in locations if item != (path, section, line)]
-            details = ", ".join(f"{other_path}:{other_line} [{other_section}]" for other_path, other_section, other_line in others)
             issues.append(ValidationIssue(
                 "warning",
                 "duplicate-workspace-id",
-                f"ID '{object_id}' is also used at {details}.",
+                f"ID '{object_id}' is repeated at {len(locations)} locations.",
                 section,
                 line,
                 path,

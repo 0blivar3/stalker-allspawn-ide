@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 16203)
+Total output lines: 1385
+
 """Desktop shell for editing and validating text/LTX spawn representations."""
 
 import codecs
@@ -111,6 +114,9 @@ class _LtxHighlighter(QSyntaxHighlighter):
 
 
 class MainWindow(QMainWindow):
+    _MAX_OBJECT_TABLE_ROWS = 1000
+    _MAX_DIAGNOSTIC_ROWS = 500
+
     def __init__(self) -> None:
         super().__init__()
         self.resize(1100, 760)
@@ -670,107 +676,7 @@ class MainWindow(QMainWindow):
                 self._load_project_bookmarks()
             self._workspace_id_cache.clear()
             self._workspace_section_cache.clear()
-            self._workspace_baseline.clear()
-            self._workspace_disk_cache.clear()
-            if root is not None:
-                for path in root.rglob("*"):
-                    if not path.is_file() or path.suffix.lower() != ".ltx":
-                        continue
-                    resolved = path.resolve()
-                    try:
-                        text = self._decode_file(resolved.read_bytes())[0]
-                    except (OSError, UnicodeError):
-                        continue
-                    document = parse_ltx(text)
-                    self._workspace_id_cache[resolved] = max_numeric_id(document)
-                    self._workspace_section_cache[resolved] = section_rows(resolved, document)
-                    self._workspace_baseline[resolved] = text
-                    self._workspace_disk_cache[resolved] = text
-
-        values: list[int] = []
-        if root is None:
-            if self._editor is not None:
-                value = max_numeric_id(parse_ltx(self._editor.toPlainText()))
-                if value is not None:
-                    values.append(value)
-        else:
-            open_editors = {
-                state.path.resolve(): editor
-                for editor, state in self._tab_states.items()
-                if state.path.resolve().is_relative_to(root)
-            }
-            values.extend(
-                value
-                for path, value in self._workspace_id_cache.items()
-                if path not in open_editors and value is not None
-            )
-            values.extend(
-                value
-                for editor in open_editors.values()
-                if (value := max_numeric_id(parse_ltx(editor.toPlainText()))) is not None
-            )
-        maximum = max(values, default=None)
-        self._id_summary.setText("Max ID: —" if maximum is None else f"Max ID: {maximum} · next: {maximum + 1}")
-        self._refresh_object_table()
-
-    def _refresh_object_table(self, *_args: object) -> None:
-        root = self._workspace_dir.resolve() if self._workspace_dir is not None and self._workspace_dir.is_dir() else None
-        rows: list[SectionRow] = []
-        if root is None:
-            if self._path is not None and self._document is not None:
-                rows.extend(section_rows(self._path, self._document))
-        else:
-            open_editors = {
-                state.path.resolve(): editor
-                for editor, state in self._tab_states.items()
-                if state.path.resolve().is_relative_to(root)
-            }
-            rows.extend(
-                row
-                for path, cached in self._workspace_section_cache.items()
-                if path not in open_editors
-                for row in cached
-            )
-            for path, editor in open_editors.items():
-                rows.extend(section_rows(path, parse_ltx(editor.toPlainText())))
-
-        query = self._object_filter.text().strip().casefold()
-        if query:
-            rows = [
-                row for row in rows
-                if query in " ".join((row.object_id, row.section, row.name, row.position, str(row.path))).casefold()
-            ]
-        self._objects_table.setSortingEnabled(False)
-        self._objects_table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            values = (row.object_id, row.section, row.name, row.position, self._workspace_label(row.path))
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if column == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, (str(row.path), row.line))
-                self._objects_table.setItem(row_index, column, item)
-        self._objects_table.setSortingEnabled(True)
-        self._objects_dock.setWindowTitle(f"Objects and sections — {len(rows)}")
-
-    def _open_object_row(self, row: int, _column: int) -> None:
-        item = self._objects_table.item(row, 0)
-        if item is None:
-            return
-        location = item.data(Qt.ItemDataRole.UserRole)
-        if location:
-            self._navigate_to(Path(location[0]), location[1])
-
-    def _current_location(self) -> tuple[Path, int] | None:
-        editor = self._editor
-        if self._path is None or editor is None:
-            return None
-        return self._path.resolve(), editor.textCursor().blockNumber() + 1
-
-    def _navigate_to(self, path: Path, line: int, *, record_history: bool = True) -> None:
-        path = path.resolve()
-        current = self._current_location()
-        target = (path, max(1, line))
-        if record_history and current is not None and current != target:
+            self._workspace_b…1203 tokens truncated…story and current is not None and current != target:
             self._navigation_back.append(current)
             self._navigation_forward.clear()
         try:
@@ -1102,7 +1008,8 @@ class MainWindow(QMainWindow):
         self._diagnostics.clear()
         if not issues:
             self._diagnostics.addTopLevelItem(QTreeWidgetItem(["OK", "—", "No structural issues found for this profile."]))
-        for issue in issues:
+        visible_issues = issues[: self._MAX_DIAGNOSTIC_ROWS]
+        for issue in visible_issues:
             severity = "Error" if issue.severity == "error" else "Warning"
             file_prefix = f"{self._workspace_label(Path(issue.file_path))} · " if issue.file_path else ""
             location = f"{file_prefix}Line {issue.line} · [{issue.section}]" if issue.section else f"{file_prefix}Line {issue.line}"
@@ -1113,6 +1020,11 @@ class MainWindow(QMainWindow):
                 (issue.section, issue.file_path, issue.line) if issue.file_path else issue.section,
             )
             self._diagnostics.addTopLevelItem(item)
+        if len(issues) > len(visible_issues):
+            remaining = len(issues) - len(visible_issues)
+            self._diagnostics.addTopLevelItem(QTreeWidgetItem([
+                "Info", "—", f"Showing first {len(visible_issues)} diagnostics; {remaining} more were omitted to keep the editor responsive. The status bar still shows the full warning and error totals."
+            ]))
         errors = sum(issue.severity == "error" for issue in issues)
         warnings = len(issues) - errors
         profile_name = self._profile_selector.currentText()

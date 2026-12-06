@@ -63,3 +63,4 @@ def test_workspace_id_validation_reports_each_duplicate_location():
     assert {issue.file_path for issue in issues} == {"all.ltx", "level.ltx"}
     assert all(issue.code == "duplicate-workspace-id" for issue in issues)
     assert {issue.line for issue in issues} == {2}
+    assert all("is repeated at 2 locations" in issue.message for issue in issues)
