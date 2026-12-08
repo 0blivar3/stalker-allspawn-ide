@@ -16,14 +16,21 @@ def test_workspace_index_includes_fields_and_nested_ltx(tmp_path):
     assert rows[1].path.name == "level.ltx"
 
 
+def test_numeric_section_header_is_displayed_as_object_id(tmp_path):
+    path = tmp_path / "all.ltx"
+    path.write_text("[4621]\nsection_name = smart_terrain\nid = 65535\nname = pri_monolith\n", encoding="utf-8")
+    rows = index_workspace(tmp_path)
+    assert [(row.object_id, row.section, row.name) for row in rows] == [("4621", "4621", "pri_monolith")]
+
+
 def test_workspace_diff_reports_added_removed_and_changed_sections(tmp_path):
     path = tmp_path / "all.ltx"
-    before = {path: "[object]\nid = 1\nname = old\n[object]\nid = 2\n"}
-    after = {path: "[object]\nid = 1\nname = new\n[object]\nid = 3\n"}
+    before = {path: "[4621]\nname = old\n[4622]\nname = keep\n"}
+    after = {path: "[4621]\nname = new\n[4623]\nname = added\n"}
 
     changes = compare_workspaces(before, after)
     assert {(change.kind, change.identity) for change in changes} == {
-        ("changed", "id 1 #1"), ("removed", "id 2 #1"), ("added", "id 3 #1")
+        ("changed", "id 4621 #1"), ("removed", "id 4622 #1"), ("added", "id 4623 #1")
     }
 
 
