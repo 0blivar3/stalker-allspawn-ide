@@ -9,6 +9,7 @@ import re
 
 _SECTION = re.compile(r"^\s*\[([^\]]+)\]")
 _KEY = re.compile(r"^\s*([^=;]+?)\s*=\s*(.*?)\s*$")
+_NUMERIC_SECTION_ID = re.compile(r"\d+")
 UNASSIGNED_OBJECT_ID = 65535
 
 
@@ -24,6 +25,14 @@ class LtxSection:
     name: str
     line: int
     entries: tuple[LtxEntry, ...]
+
+    @property
+    def numeric_id(self) -> int | None:
+        """Return the object ID when the section header is a decimal number."""
+        value = self.name.strip()
+        if _NUMERIC_SECTION_ID.fullmatch(value):
+            return int(value, 10)
+        return None
 
 
 @dataclass(frozen=True)
@@ -58,9 +67,18 @@ def parse_ltx(text: str) -> SpawnDocument:
 
 
 def max_numeric_id(document: SpawnDocument) -> int | None:
-    """Return the greatest simple decimal ``id = N`` value in a document."""
+    """Return the greatest object ID from numeric section headers or id fields.
+
+    A numeric all.spawn section header is authoritative. For ordinary named
+    LTX sections, fall back to a decimal id = N property.
+    """
     values: list[int] = []
     for section in document.sections:
+        header_id = section.numeric_id
+        if header_id is not None:
+            if header_id != UNASSIGNED_OBJECT_ID:
+                values.append(header_id)
+            continue
         for entry in section.entries:
             if entry.key.casefold() != "id":
                 continue
@@ -69,6 +87,7 @@ def max_numeric_id(document: SpawnDocument) -> int | None:
                 value = int(match.group(1))
                 if value != UNASSIGNED_OBJECT_ID:
                     values.append(value)
+            break
     return max(values, default=None)
 
 
