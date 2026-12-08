@@ -28,17 +28,19 @@ class SectionChange:
 
 
 def section_rows(path: Path, document: SpawnDocument) -> tuple[SectionRow, ...]:
-    """Expose section records without assuming that every section is a game object."""
+    """Expose section records; numeric all.spawn headers are their object IDs."""
     rows = []
     for section in document.sections:
         fields: dict[str, str] = {}
         for entry in section.entries:
             fields.setdefault(entry.key.casefold(), entry.value)
+        header_id = section.numeric_id
+        object_id = str(header_id) if header_id is not None else fields.get("id", "")
         rows.append(SectionRow(
             path,
             section.name,
             section.line,
-            fields.get("id", ""),
+            object_id,
             fields.get("name", ""),
             fields.get("position", ""),
         ))
@@ -73,13 +75,13 @@ def _section_map(path: Path, text: str) -> dict[str, tuple[int, str]]:
         values: dict[str, str] = {}
         for entry in section.entries:
             values.setdefault(entry.key.casefold(), entry.value)
-        identity = values.get("id", "").strip()
-        if not identity:
+        identity_value = str(section.numeric_id) if section.numeric_id is not None else values.get("id", "").strip()
+        if not identity_value:
             occurrence = occurrences.get(section.name, 0) + 1
             occurrences[section.name] = occurrence
             identity = f"{section.name} #{occurrence}"
         else:
-            base_identity = f"id {identity}"
+            base_identity = f"id {identity_value}"
             occurrence = occurrences.get(base_identity, 0) + 1
             occurrences[base_identity] = occurrence
             identity = f"{base_identity} #{occurrence}"

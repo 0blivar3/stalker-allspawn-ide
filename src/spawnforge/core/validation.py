@@ -149,21 +149,25 @@ def validate_workspace_references(
 def validate_workspace_ids(
     documents: Iterable[tuple[str, SpawnDocument]],
 ) -> tuple[ValidationIssue, ...]:
-    """Warn at every occurrence of a repeated decimal ``id = N`` across documents."""
+    """Warn at every occurrence of a repeated object ID across documents."""
     occurrences: dict[str, list[tuple[str, str, int]]] = {}
     for path, document in documents:
         for obj in objects_from_document(document):
-            for prop in obj.properties:
-                if prop.key.casefold() != "id":
+            section = next((item for item in document.sections if item.line == obj.source_line), None)
+            if section is not None and section.numeric_id is not None:
+                numeric_value = section.numeric_id
+                line = obj.source_line
+            else:
+                identity = next((prop for prop in obj.properties if prop.key.casefold() == "id"), None)
+                if identity is None:
                     continue
-                value = prop.value.partition(";")[0].strip()
-                if value.isdecimal():
-                    numeric_value = int(value, 10)
-                    if numeric_value == UNASSIGNED_OBJECT_ID:
-                        break
-                    normalized = str(numeric_value)
-                    occurrences.setdefault(normalized, []).append((path, obj.section_name, prop.line))
-                break
+                value = identity.value.partition(";")[0].strip()
+                if not value.isdecimal():
+                    continue
+                numeric_value = int(value, 10)
+                line = identity.line
+            if numeric_value != UNASSIGNED_OBJECT_ID:
+                occurrences.setdefault(str(numeric_value), []).append((path, obj.section_name, line))
 
     issues: list[ValidationIssue] = []
     for object_id, locations in occurrences.items():
